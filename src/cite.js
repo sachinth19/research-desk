@@ -116,17 +116,19 @@ function arxivId(s) {
   return m ? m[1] : null;
 }
 async function get(url, accept) {
-  const res = await fetch(url, {
-    headers: { 'User-Agent': UA, Accept: accept || '*/*' },
-    redirect: 'follow',
-    signal: AbortSignal.timeout(TIMEOUT),
-  });
-  return res;
+  // Uses the app's browser network stack when available, which follows the Mac's proxy and
+  // certificate settings (needed on many university networks).
+  const opts = { headers: { 'User-Agent': UA, Accept: accept || '*/*' }, redirect: 'follow', signal: AbortSignal.timeout(TIMEOUT) };
+  const f = pageFetch || fetch;
+  return Promise.race([
+    f(url, opts),
+    new Promise((_, rej) => setTimeout(() => rej(Object.assign(new Error('timeout'), { name: 'TimeoutError' })), TIMEOUT + 1000)),
+  ]);
 }
 function offlineError(e) {
   if (e && (e.name === 'TimeoutError' || e.name === 'AbortError')) return new Error('The lookup timed out. Check your internet connection and try again.');
-  if (e && /fetch failed|ENOTFOUND|ECONNREFUSED|EAI_AGAIN|network/i.test(String(e.message || e) + String(e.cause || ''))) {
-    return new Error('Could not reach the internet to look this up. You can still add the reference by hand.');
+  if (e && /fetch failed|ENOTFOUND|ECONNREFUSED|EAI_AGAIN|network|ERR_/i.test(String(e.message || e) + String(e.cause || ''))) {
+    return new Error(`Could not reach the internet to look this up (${String(e.message || e).slice(0, 80)}). You can still add the reference by hand.`);
   }
   return e;
 }
@@ -224,18 +226,88 @@ function metaFromHtml(html, url) {
   return { csl: cleanCSL(csl), doi, hasScholarlyTags: !!(meta.citation_title || meta['dc.title']) };
 }
 
+// Many journal links contain the DOI, or an ID that maps to one, so no page needs to be opened.
+function doiFromKnownUrl(url) {
+  let u;
+  try { u = new URL(url); } catch { return null; }
+  const host = u.hostname.replace(/^www\./, '');
+  const full = decodeURIComponent(u.pathname + u.search);
+  let m;
+  if ((m = full.match(/\/(?:doi|article|chapter|book|content)\/(?:abs\/|full\/|pdf\/|epdf\/|epub\/|reader\/|book\/)?(10\.\d{4,9}\/[^?#\s]+)/i))) return normalizeDoi(m[1]);
+  if (host.endsWith('nature.com') && (m = u.pathname.match(/\/articles\/([a-z0-9.-]+)/i))) return `10.1038/${m[1]}`;
+  if (host.endsWith('jstor.org') && (m = u.pathname.match(/\/stable\/(?:pdf\/)?(\d+)/))) return `10.2307/${m[1]}`;
+  if (host.endsWith('ssrn.com') && (m = full.match(/abstract(?:_id)?=(\d+)/i))) return `10.2139/ssrn.${m[1]}`;
+  if (host.endsWith('nber.org') && (m = u.pathname.match(/\/papers\/(w\d+)/i))) return `10.3386/${m[1]}`;
+  if ((m = full.match(/[?&](?:id|doi)=(10\.\d{4,9}\/[^&#]+)/i))) return normalizeDoi(m[1]);
+  if (!/sciencedirect\.com/.test(host) && DOI_RE.test(full)) return normalizeDoi(full);
+  return null;
+}
+function piiFromUrl(url) {
+  const m = String(url).match(/sciencedirect\.com\/science\/article\/(?:abs\/)?pii\/([A-Z0-9]+)/i);
+  return m ? m[1] : null;
+}
+async function doiFromPii(pii) {
+  try {
+    const res = await get(`https://api.crossref.org/works?rows=1&select=DOI&filter=alternative-id:${encodeURIComponent(pii)}`, 'application/json');
+    if (!res.ok) return null;
+    const data = await res.json();
+    const it = data.message && data.message.items && data.message.items[0];
+    return it ? it.DOI : null;
+  } catch { return null; }
+}
+// Words from a link such as .../minimum-wages-and-employment-a-case-study, for a title search.
+function slugWords(url) {
+  let u;
+  try { u = new URL(url); } catch { return ''; }
+  const parts = u.pathname.split('/').filter(Boolean).map((p) => decodeURIComponent(p).replace(/\.(html?|pdf|aspx?)$/i, ''));
+  const best = parts.filter((p) => /[a-z]{3,}[-_][a-z]{3,}/i.test(p)).sort((a, b) => b.length - a.length)[0] || '';
+  const words = best.split(/[-_+]+/).filter((w) => /^[a-z]+$/i.test(w));
+  return words.length >= 3 ? words.join(' ') : '';
+}
+
+let pageFetch = null;   // set by the app to Electron's browser network stack
+function setPageFetch(fn) { pageFetch = fn; }
+const BROWSER_UA = 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Safari/605.1.15';
+
 async function fromURL(input, pdfHandler) {
   let url = String(input).trim();
   if (!/^https?:\/\//i.test(url)) url = 'https://' + url;
-  const doiInUrl = /doi\.org\//i.test(url) || /\/doi\/(abs\/|full\/|pdf\/|epdf\/)?10\./i.test(url) ? normalizeDoi(url) : null;
-  if (doiInUrl) return { csl: await fromDOI(doiInUrl), source: { type: 'doi', value: doiInUrl } };
+  const known = doiFromKnownUrl(url);
+  if (known) {
+    try { return { csl: await fromDOI(known), source: { type: 'url', value: url } }; } catch (e) { if (!/DOI not found/.test(e.message)) throw e; }
+  }
   const ax = arxivId(url);
   if (ax) {
     try { return { csl: await fromDOI(`10.48550/arXiv.${ax}`), source: { type: 'url', value: url } }; } catch { /* fall through */ }
   }
+  const pii = piiFromUrl(url);
+  if (pii) {
+    const d = await doiFromPii(pii);
+    if (d) return { csl: await fromDOI(d), source: { type: 'url', value: url } };
+  }
   let res;
-  try { res = await get(url, 'text/html,application/xhtml+xml,application/pdf;q=0.9,*/*;q=0.8'); } catch (e) { throw offlineError(e); }
-  if (!res.ok) throw new Error(`That page could not be opened (${res.status}). Some journal sites block apps; try pasting the DOI instead.`);
+  try {
+    const opts = {
+      headers: { 'User-Agent': BROWSER_UA, Accept: 'text/html,application/xhtml+xml,application/pdf;q=0.9,*/*;q=0.8', 'Accept-Language': 'en-US,en;q=0.9' },
+      redirect: 'follow', signal: AbortSignal.timeout(TIMEOUT),
+    };
+    res = await Promise.race([
+      (pageFetch || fetch)(url, opts),
+      new Promise((_, rej) => setTimeout(() => rej(Object.assign(new Error('timeout'), { name: 'TimeoutError' })), TIMEOUT + 1000)),
+    ]);
+  } catch (e) {
+    const words = slugWords(url);
+    if (words) return { candidates: await searchCrossref(words), guess: { title: words } };
+    throw offlineError(e);
+  }
+  if (!res.ok) {
+    const words = slugWords(url);
+    if (words) {
+      const candidates = await searchCrossref(words);
+      if (candidates.length) return { candidates, guess: { title: words } };
+    }
+    throw new Error(`This journal’s website doesn’t let apps read its pages (error ${res.status}). Paste the article’s DOI or its title instead; both work.`);
+  }
   const type = res.headers.get('content-type') || '';
   if (/application\/pdf/i.test(type)) {
     const buf = Buffer.from(await res.arrayBuffer());
@@ -247,7 +319,12 @@ async function fromURL(input, pdfHandler) {
   if (doi) {
     try { const full = await fromDOI(doi); if (!full.URL) full.URL = url; return { csl: full, source: { type: 'url', value: url } }; } catch { /* use page data */ }
   }
-  if (!csl.title) throw new Error('No citation details found on that page.');
+  if (/just a moment|attention required|access denied|are you a robot|captcha/i.test(csl.title || '')) {
+    const words = slugWords(url);
+    if (words) return { candidates: await searchCrossref(words), guess: { title: words } };
+    throw new Error('This journal’s website asked for a human check, so the app couldn’t read it. Paste the article’s DOI or its title instead.');
+  }
+  if (!csl.title) throw new Error('No citation details found on that page. Paste the article’s DOI or title instead.');
   return { csl, source: { type: 'url', value: url }, partial: csl.type === 'webpage' };
 }
 
@@ -295,7 +372,7 @@ async function readPdf(buf) {
 }
 async function fromPDF(buf) {
   let p;
-  try { p = await readPdf(buf); } catch (e) { throw new Error('This PDF could not be read. ' + (e && e.message ? e.message : '')); }
+  try { p = await readPdf(buf); } catch (e) { throw new Error(`This PDF could not be read (${e && e.message ? e.message : e}).`); }
   const firstText = p.pages.join('\n');
   const doi = normalizeDoi((p.xmp.match(DOI_RE) || [])[1]) || normalizeDoi(str(p.info.Subject).match(DOI_RE)?.[1]) || normalizeDoi((firstText.match(/doi[:\s/]*\.?(?:org\/)?\s*(10\.\d{4,9}\/\S+)/i) || [])[1]) || normalizeDoi((firstText.match(DOI_RE) || [])[1]);
   if (doi) {
@@ -377,6 +454,7 @@ function makeKey(csl, taken) {
 }
 
 module.exports = {
+  setPageFetch, doiFromKnownUrl, slugWords,
   STYLES, NUMBERED, init, cleanCSL, normalizeDoi, fromDOI, fromURL, fromPDF, searchCrossref, parseBibtex,
   bibliography, citations, bibtex, makeKey, metaFromHtml, readPdf,
 };

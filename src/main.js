@@ -884,6 +884,14 @@ handle('pages:readAll', () => {
 
 // ----- references and citations -----
 const cite = require('./cite');
+// Journal pages are fetched with Chromium's own network stack, like a normal browser visit.
+// It uses its own session, separate from the app window's, whose network access stays blocked.
+let lookupSession = null;
+cite.setPageFetch((url, opts) => {
+  if (globalThis.fetch && globalThis.fetch.__mock) return globalThis.fetch(url, opts);
+  if (!lookupSession) lookupSession = session.fromPartition('rd-lookups');
+  return lookupSession.fetch(url, { headers: opts.headers, redirect: 'follow', signal: opts.signal });
+});
 const refsPath = (root) => path.join(metaDir(root), 'references.json');
 function loadRefs(c) {
   if (!c.refs) c.refs = readJSON(refsPath(c.root), { style: 'apa', bibFile: true, items: [] });
