@@ -231,7 +231,7 @@ function starterPage(projectName) {
 }
 function ensurePages(root, projectName) {
   if (listPages(root).length) return;
-  const p = { id: uid(), title: 'Research notes', created: now(), updated: now() };
+  const p = { id: uid(), title: 'Research notes', kind: 'notes', created: now(), updated: now() };
   fs.mkdirSync(pagesDir(root), { recursive: true });
   fs.writeFileSync(pageFile(root, p.id), starterPage(projectName));
   writeJSON(pagesIndex(root), [p]);
@@ -565,15 +565,22 @@ handle('pages:write', (id, html) => {
   if (p) { p.updated = now(); writeJSON(pagesIndex(c.root), list); }
   return p;
 });
-handle('pages:create', (title, html) => {
+handle('pages:create', (title, html, kind) => {
   const c = requireProject();
-  const p = { id: uid(), title: String(title || 'Untitled').slice(0, 120), created: now(), updated: now() };
+  const p = { id: uid(), title: String(title || 'Untitled').slice(0, 120), kind: kind === 'draft' ? 'draft' : 'notes', created: now(), updated: now() };
   fs.mkdirSync(pagesDir(c.root), { recursive: true });
   fs.writeFileSync(pageFile(c.root, p.id), String(html || ''));
   const list = listPages(c.root);
   list.push(p);
   writeJSON(pagesIndex(c.root), list);
-  addLog({ type: 'page', text: `Created write-up “${p.title}”` });
+  addLog({ type: 'page', text: `Created ${p.kind === 'draft' ? 'write-up' : 'notes page'} “${p.title}”` });
+  return p;
+});
+handle('pages:setKind', (id, kind) => {
+  const c = requireProject();
+  const list = listPages(c.root);
+  const p = list.find((x) => x.id === id);
+  if (p) { p.kind = kind === 'draft' ? 'draft' : 'notes'; writeJSON(pagesIndex(c.root), list); }
   return p;
 });
 handle('pages:rename', (id, title) => {
@@ -1136,6 +1143,8 @@ function buildMenu() {
         item('Table…', 'table', 'CmdOrCtrl+Alt+T'),
         item('Link to File…', 'link', 'CmdOrCtrl+K'),
         item('Citation…', 'cite', 'CmdOrCtrl+Shift+C'),
+        item('Reference List (cited on this page)', 'reflist-cited'),
+        item('Reference List (all references)', 'reflist-all'),
         item('Date and Time', 'date', 'CmdOrCtrl+Shift+D'),
         item('Divider', 'hr'),
         { type: 'separator' },

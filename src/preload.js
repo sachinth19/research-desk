@@ -72,7 +72,8 @@ contextBridge.exposeInMainWorld('rd', {
   pages: {
     read: (id) => inv('pages:read', id),
     write: (id, html) => inv('pages:write', id, html),
-    create: (title, html) => inv('pages:create', title, html),
+    create: (title, html, kind) => inv('pages:create', title, html, kind),
+    setKind: (id, kind) => inv('pages:setKind', id, kind),
     rename: (id, title) => inv('pages:rename', id, title),
     remove: (id) => inv('pages:delete', id),
   },

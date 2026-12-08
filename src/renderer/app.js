@@ -865,29 +865,46 @@ async function editTags(kind, keys) {
 
 // ---------- write-up pages ----------
 function renderPages() {
+  const icon = (m) => svg(m);
+  const groupHead = (label, kind, title) => h('div', { class: 'section-head group-head' },
+    h('span', {}, label),
+    kind ? h('button', { class: 'icon-btn', title, onclick: () => newPage(kind) }, '+') : null);
+  const nRefs = state.refs && state.refs.items ? state.refs.items.length : 0;
   const summaryRow = h('div', {
     class: 'prow special' + (state.view === 'summary' ? ' active' : ''), title: 'Hours, files and notes for the week',
     onclick: () => showSummary(state.view === 'summary' ? state.weekOffset : 0),
-  }, h('span', { class: 'picon' }, svg('<svg viewBox="0 0 16 16" width="13" height="13"><path d="M2.5 13.5V8M6.2 13.5V4.5M9.8 13.5V7M13.5 13.5V2.5" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>')), h('span', { class: 'pname' }, 'Weekly summary'));
-  const nRefs = state.refs && state.refs.items ? state.refs.items.length : 0;
+  }, h('span', { class: 'picon' }, icon('<svg viewBox="0 0 16 16" width="13" height="13"><path d="M2.5 13.5V8M6.2 13.5V4.5M9.8 13.5V7M13.5 13.5V2.5" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>')), h('span', { class: 'pname' }, 'Weekly summary'));
   const refsRow = h('div', {
     class: 'prow special' + (state.view === 'refs' ? ' active' : ''), title: 'Citations for this project (⌘⇧R)',
     onclick: () => showRefs(),
   }, h('span', { class: 'picon' }, '❝'), h('span', { class: 'pname' }, 'References'), nRefs ? h('span', { class: 'pcount' }, nRefs) : null);
-  $('#pages').replaceChildren(summaryRow, refsRow, ...state.pages.map((p) => h('div', {
+  const pageRow = (p) => h('div', {
     class: 'prow' + (p.id === state.pageId && state.view === 'page' ? ' active' : ''),
     title: `Last edited ${timeAgo(p.updated)}`,
     onclick: () => openPage(p.id),
     oncontextmenu: (e) => showCtx(e, [
       { label: 'Rename…', fn: () => renamePage(p) },
       { label: 'Tags…', fn: () => editTags('pages', [p.id]) },
+      { label: p.kind === 'draft' ? 'Move to Research Notes' : 'Move to Write-ups', fn: async () => { const u = await rd.pages.setKind(p.id, p.kind === 'draft' ? 'notes' : 'draft'); if (u) p.kind = u.kind; renderPages(); } },
       '-',
       { label: 'Export as PDF…', fn: async () => { await openPage(p.id); exportPage('pdf'); } },
       { label: 'Export as Word…', fn: async () => { await openPage(p.id); exportPage('docx'); } },
       '-',
       { label: 'Delete Page…', danger: true, fn: () => deletePage(p) },
     ]),
-  }, h('span', { class: 'picon' }, '¶'), h('span', { class: 'pname' }, p.title), tagDots(state.tags.pages[p.id]))));
+  }, h('span', { class: 'picon' }, p.kind === 'draft' ? '✎' : '¶'), h('span', { class: 'pname' }, p.title), tagDots(state.tags.pages[p.id]));
+  const notes = state.pages.filter((p) => p.kind !== 'draft');
+  const drafts = state.pages.filter((p) => p.kind === 'draft');
+  $('#pages').replaceChildren(...[
+    groupHead('Project'), summaryRow, refsRow,
+    groupHead('Research notes', 'notes', 'New notes page'),
+    ...notes.map(pageRow),
+    notes.length ? null : h('div', { class: 'pempty' }, 'Tracking, run logs and reading notes'),
+    groupHead('Write-ups', 'draft', 'New write-up (⌘N)'),
+    ...drafts.map(pageRow),
+    drafts.length ? null : h('div', { class: 'pempty', onclick: () => newPage('draft') }, '+ Start a draft: paper, chapter or report'),
+  ].filter(Boolean));
+  for (const n of [...$('#pages').childNodes]) if (n.nodeType === 3) n.remove();
 }
 
 function showEditorView() {
@@ -916,8 +933,19 @@ async function openPage(id) {
 
 // ----- export -----
 async function exportBody() {
+  await refreshBibBlocks();
   const clone = editor.cloneNode(true);
-  const refsHtml = await citationsForExport(clone);
+  const hasBlock = !!clone.querySelector('.bib-block');
+  let refsHtml = await citationsForExport(clone);
+  if (hasBlock) {
+    refsHtml = refsHtml.replace(/<h2>(References|Works Cited|Bibliography)<\/h2>[\s\S]*$/, '');
+    for (const b of $$('.bib-block', clone)) {
+      const out = document.createElement('div');
+      out.innerHTML = `<h2>${escapeHTML(b.querySelector('h2').textContent)}</h2>` +
+        [...b.querySelectorAll('.bib-entry')].map((p) => `<p class="ref-entry">${p.innerHTML.replace(/<div class="csl-left-margin">([^<]*)<\/div><div class="csl-right-inline">/g, '$1 ').replace(/<\/?div[^>]*>/g, '')}</p>`).join('');
+      b.replaceWith(...out.childNodes);
+    }
+  }
   for (const c of $$('.file-link', clone)) {
     const code = document.createElement('code');
     code.textContent = c.getAttribute('data-path');
@@ -1017,7 +1045,7 @@ async function searchAll() {
       const qq = q.startsWith('#') ? '' : q;
       const g = [];
       if (r.pages.length) {
-        g.push(head(`Write-ups · ${r.pages.length}`));
+        g.push(head(`Pages · ${r.pages.length}`));
         for (const p of r.pages) {
           g.push(h('div', { class: 'sr-row', onclick: async () => { done(); await openPage(p.id); if (qq) findInEditor(qq); } },
             h('div', { class: 'sr-title' }, '¶ ', ...highlightText(p.title, qq), tagDots(state.tags.pages[p.id])),
@@ -1292,7 +1320,15 @@ async function renderRefs() {
     r.bibFile ? h('span', { title: 'Updated automatically. Use \\bibliography{references} in LaTeX.' }, ' · references.bib kept up to date') : null);
   view.replaceChildren(
     h('div', { class: 'refs-bar' }, input, addBtn, h('button', { class: 'btn', onclick: pickPdfForRef }, 'From a PDF…')),
-    h('div', { class: 'refs-sub' }, styleSel, filter, status, h('span', { class: 'tspacer' }), moreBtn),
+    h('div', { class: 'refs-sub' }, styleSel, filter, status, h('span', { class: 'tspacer' }),
+      r.items.length ? h('button', {
+        class: 'btn', 'data-pop': '', title: 'Add the reference list to the write-up you were last editing',
+        onclick: (e) => showCtx(e, [
+          { label: `All ${r.items.length} References`, fn: () => insertRefList('all') },
+          { label: 'Only References Cited in the Write-up', fn: () => insertRefList('cited') },
+        ]),
+      }, 'Insert List in Write-up') : null,
+      moreBtn),
     h('div', { class: 'refs-scroll' }, list));
   // Drop PDFs from the Files panel onto the page.
   view.ondragover = (e) => { if ([...e.dataTransfer.types].includes('application/x-rd-paths')) { e.preventDefault(); view.classList.add('drop'); } };
@@ -1501,6 +1537,7 @@ function joinCites(parts, numbered) {
 let citeSeq = 0;
 async function refreshCites() {
   if (!state.project || !state.pageId) return;
+  refreshBibBlocks();
   const chips = $$('.cite', editor);
   if (!chips.length) return;
   const my = ++citeSeq;
@@ -1518,10 +1555,71 @@ async function refreshCites() {
     c.title = missing.length ? `No reference with key ${missing.join(', ')} in this project` : `${keys.join(', ')} · click for options`;
   }
 }
+// ----- reference list block in a write-up -----
+function bibLabel(style) {
+  return style === 'modern-language-association' ? 'Works Cited' : style === 'chicago-notes-bibliography' ? 'Bibliography' : 'References';
+}
+function makeBibBlock(scope) {
+  return h('div', { class: 'bib-block', 'data-scope': scope, contenteditable: 'false' },
+    h('h2', {}, 'References'),
+    h('div', { class: 'bib-body' }, h('p', { class: 'bib-empty' }, 'Loading…')));
+}
+let bibSeq = 0;
+async function refreshBibBlocks() {
+  const blocks = $$('.bib-block', editor);
+  if (!blocks.length) return;
+  const my = ++bibSeq;
+  let all = null, cited = null;
+  try {
+    if (blocks.some((b) => b.getAttribute('data-scope') === 'all')) all = await rd.refs.format(null);
+    if (blocks.some((b) => b.getAttribute('data-scope') !== 'all')) cited = await rd.refs.forDocument(docCiteKeys());
+  } catch { return; }
+  if (my !== bibSeq) return;
+  for (const b of blocks) {
+    const isAll = b.getAttribute('data-scope') === 'all';
+    const entries = isAll ? all.order.map((id) => all.html[id]).filter(Boolean) : cited.bibliography;
+    const style = isAll ? all.style : cited.style;
+    b.querySelector('h2').textContent = bibLabel(style);
+    b.title = isAll ? 'Reference list: all references in this project. Updates automatically. Click for options.' : 'Reference list: everything cited on this page. Updates automatically. Click for options.';
+    const body = b.querySelector('.bib-body');
+    body.replaceChildren(...(entries.length
+      ? entries.map((e) => h('p', { class: 'bib-entry' }, cslHtml(e)))
+      : [h('p', { class: 'bib-empty' }, isAll ? 'No references in this project yet.' : 'Nothing cited yet. Use Cite (⌘⇧C) in the text and the list fills in here.')]));
+  }
+}
+async function insertRefList(scope) {
+  const id = state.pageId || (state.pages[0] && state.pages[0].id);
+  if (!id) return;
+  if (state.view !== 'page') { showEditorView(); if (state.pageId !== id) await openPage(id); renderPages(); }
+  const existing = $('.bib-block', editor);
+  if (existing) {
+    existing.setAttribute('data-scope', scope);
+    existing.scrollIntoView({ block: 'center' });
+    existing.classList.add('flash');
+    scheduleSave();
+    refreshBibBlocks();
+    toast('This page already has a reference list, so it was updated instead.');
+    return;
+  }
+  restoreRange();
+  const sel = getSelection();
+  let node = sel.rangeCount ? sel.getRangeAt(0).startContainer : null;
+  while (node && node.parentNode !== editor) node = node.parentNode;
+  const block = makeBibBlock(scope);
+  const after = h('p', {}, h('br'));
+  if (node && node !== editor) node.after(block, after); else editor.append(block, after);
+  placeCaret(after);
+  state.lastRange = getSelection().getRangeAt(0).cloneRange();
+  scheduleSave();
+  await refreshBibBlocks();
+  block.scrollIntoView({ block: 'nearest' });
+}
+
 async function citeIntoPage(keys) {
   const id = state.pageId || (state.pages[0] && state.pages[0].id);
   if (!id) return;
-  if (state.view !== 'page') { hideRefs(); state.pageId = null; await openPage(id); }
+  // The write-up stays loaded while References is open, so the cursor position is kept.
+  if (state.view !== 'page') { showEditorView(); if (state.pageId !== id) await openPage(id); renderPages(); }
   insertCiteChip(keys);
 }
 function insertCiteChip(keys) {
@@ -1534,6 +1632,8 @@ function insertCiteChip(keys) {
   const space = document.createTextNode('\u00a0');
   const sc = range.startContainer;
   const before = sc.nodeType === 3 ? sc.textContent.slice(0, range.startOffset) : '';
+  const afterText = sc.nodeType === 3 ? sc.textContent.slice(range.startOffset) : '';
+  if (/^[\s\u00a0.,;:)]/.test(afterText)) space.textContent = '';
   range.insertNode(space);
   range.insertNode(chip);
   if (before && !/[\s\u00a0(\[]$/.test(before)) chip.before(document.createTextNode(' '));
@@ -1696,7 +1796,7 @@ async function showSummary(offset = 0) {
       ...[...files.entries()].sort((a, b) => b[1].last - a[1].last).slice(0, 60).map(([rel, f]) => h('tr', {},
         h('td', {}, h('code', {}, rel)), h('td', {}, [...f.kinds].join(', ')),
         h('td', {}, `${new Date(f.last).toLocaleDateString([], { weekday: 'short' })} ${fmtTime(f.last)}`))))) : h('p', { class: 'muted' }, 'No file changes this week.'),
-    h('h2', {}, `Write-ups edited (${edited.length})`),
+    h('h2', {}, `Pages edited (${edited.length})`),
     edited.length ? h('ul', {}, ...edited.map((p) => h('li', {}, p.title))) : h('p', { class: 'muted' }, 'None this week.'),
     h('h2', {}, `Open to-dos (${todos.length} open · ${doneCount} done)`),
     todos.length ? h('ul', {}, ...todos.slice(0, 60).map((t) => h('li', {}, `☐ ${t.text} `, h('span', { class: 'when' }, `(${t.page})`)))) : h('p', { class: 'muted' }, 'No open checklist items in your write-ups.'));
@@ -1722,7 +1822,7 @@ function templateHTML(kind, title) {
   if (kind === 'model') {
     return `<h1>${t}</h1><p><b>Started:</b> ${date}</p>
 <h2>Objective</h2><p>What is this run testing?</p>
-<h2>Data and files</h2><p>Drag the .dta, .do and log files here from the left panel.</p>
+<h2>Data and files</h2><p>Drag the data, code and log files here from the left panel.</p>
 <h2>Settings</h2><table><tbody><tr><th>Setting</th><th>Value</th></tr><tr><td>Steps / reps</td><td>1000</td></tr><tr><td>Seed</td><td><br></td></tr><tr><td>Dependent variable</td><td><br></td></tr><tr><td>Controls</td><td><br></td></tr></tbody></table>
 <h2>Results</h2><p>Paste the key results here.</p>
 <h2>Interpretation</h2><p><br></p>
@@ -1731,22 +1831,50 @@ function templateHTML(kind, title) {
   if (kind === 'reading') {
     return `<h1>${t}</h1><p><b>Date:</b> ${date}</p><h2>Key points</h2><ul><li><br></li></ul><h2>Methods and data</h2><p><br></p><h2>Useful for my work</h2><p><br></p>`;
   }
+  const bib = '<div class="bib-block" data-scope="cited"></div><p><br></p>';
+  if (kind === 'paper') {
+    return `<h1>${t}</h1><p><i>Draft · ${date}</i></p>
+<h2>Abstract</h2><p><br></p>
+<h2>1. Introduction</h2><p><br></p>
+<h2>2. Literature Review</h2><p><br></p>
+<h2>3. Data</h2><p><br></p>
+<h2>4. Methodology</h2><p><br></p>
+<h2>5. Results</h2><p><br></p>
+<h2>6. Conclusion</h2><p><br></p>${bib}`;
+  }
+  if (kind === 'chapter') {
+    return `<h1>${t}</h1><p><i>Draft · ${date}</i></p>
+<h2>Introduction</h2><p><br></p>
+<h2>Background</h2><p><br></p>
+<h2>Analysis</h2><p><br></p>
+<h2>Discussion</h2><p><br></p>
+<h2>Summary</h2><p><br></p>${bib}`;
+  }
+  if (kind === 'blank-draft') return `<h1>${t}</h1><p><br></p>${bib}`;
   return `<h1>${t}</h1><p><br></p>`;
 }
 
-async function newPage() {
+async function newPage(section) {
   if (!state.project) return;
   const res = await modal((done) => {
-    const name = h('input', { type: 'text', placeholder: 'e.g. Model 2 — fixed effects', spellcheck: 'false' });
-    const kind = h('select', {},
-      h('option', { value: 'model' }, 'Model run (objective, files, settings, results, next steps)'),
-      h('option', { value: 'blank' }, 'Blank page'),
-      h('option', { value: 'reading' }, 'Reading notes'));
-    const go = () => done(name.value.trim() ? { title: name.value.trim(), kind: kind.value } : null);
+    const name = h('input', { type: 'text', placeholder: section === 'notes' ? 'e.g. Model 2: fixed effects' : 'e.g. Chapter 2: Gender wage gaps', spellcheck: 'false' });
+    const where = h('select', {}, h('option', { value: 'notes' }, 'Research notes (tracking, run logs, reading notes)'), h('option', { value: 'draft' }, 'Write-ups (drafts and final documents)'));
+    where.value = section === 'notes' ? 'notes' : 'draft';
+    const kind = h('select', {});
+    const fill = () => {
+      const opts = where.value === 'draft'
+        ? [['paper', 'Paper (abstract, introduction … conclusion, references)'], ['chapter', 'Thesis chapter'], ['blank-draft', 'Blank write-up with a reference list']]
+        : [['model', 'Model run (objective, files, settings, results, next steps)'], ['reading', 'Reading notes'], ['blank', 'Blank page']];
+      kind.replaceChildren(...opts.map(([v, l]) => h('option', { value: v }, l)));
+    };
+    fill();
+    where.addEventListener('change', fill);
+    const go = () => done(name.value.trim() ? { title: name.value.trim(), kind: kind.value, section: where.value } : null);
     name.addEventListener('keydown', (e) => { if (e.key === 'Enter') go(); });
     return [
-      h('h3', {}, 'New write-up page'),
+      h('h3', {}, where.value === 'draft' ? 'New write-up' : 'New notes page'),
       h('label', {}, 'Name'), name,
+      h('label', {}, 'Section'), where,
       h('label', {}, 'Start from'), kind,
       h('div', { class: 'modal-actions' },
         h('button', { class: 'btn', onclick: () => done(null) }, 'Cancel'),
@@ -1754,7 +1882,7 @@ async function newPage() {
     ];
   });
   if (!res) return;
-  const p = await rd.pages.create(res.title, templateHTML(res.kind, res.title));
+  const p = await rd.pages.create(res.title, templateHTML(res.kind, res.title), res.section);
   state.pages.push(p);
   await openPage(p.id);
 }
@@ -1775,7 +1903,6 @@ async function deletePage(p) {
   if (!state.pageId) await openPage(state.pages[0].id);
   renderPages();
 }
-$('#newPageBtn').addEventListener('click', newPage);
 
 // ---------- editor ----------
 const editor = $('#editor');
@@ -1821,6 +1948,10 @@ function cleanNode(node) {
     if (ch.nodeType !== Node.ELEMENT_NODE) { ch.remove(); continue; }
     const tag = ch.tagName;
     if (DROP.has(tag) || tag.includes(':')) { ch.remove(); continue; }
+    if (tag === 'DIV' && ch.classList.contains('bib-block')) {
+      ch.replaceWith(makeBibBlock(ch.getAttribute('data-scope') === 'all' ? 'all' : 'cited'));
+      continue;
+    }
     if (tag === 'SPAN' && ch.classList.contains('cite') && ch.getAttribute('data-key')) {
       ch.replaceWith(makeCite(ch.getAttribute('data-key').split(',').filter((k) => /^[\w:.-]{1,60}$/.test(k))));
       continue;
@@ -1866,14 +1997,19 @@ document.addEventListener('selectionchange', () => {
   }
 });
 function restoreRange() {
-  if (document.activeElement !== editor) editor.focus();
+  const hadFocus = document.activeElement === editor;
   const sel = getSelection();
-  if (state.lastRange && editor.contains(state.lastRange.startContainer)) {
+  const valid = state.lastRange && editor.contains(state.lastRange.startContainer);
+  if (!hadFocus) editor.focus({ preventScroll: true });
+  if (valid) {
     sel.removeAllRanges();
     sel.addRange(state.lastRange);
-  } else if (!sel.rangeCount || !editor.contains(sel.anchorNode)) {
+  } else if (!hadFocus || !sel.rangeCount || !editor.contains(sel.anchorNode)) {
+    // No known cursor position: use the end of the text, above any reference list.
+    const blocks = [...editor.children].filter((el) => !el.classList.contains('bib-block'));
+    const last = blocks.length ? blocks[blocks.length - 1] : editor;
     const r = document.createRange();
-    r.selectNodeContents(editor);
+    r.selectNodeContents(last);
     r.collapse(false);
     sel.removeAllRanges();
     sel.addRange(r);
@@ -2061,6 +2197,8 @@ const COMMANDS = {
   table: () => tablePicker(),
   link: linkPicker,
   cite: () => citePicker(),
+  'reflist-cited': () => insertRefList('cited'),
+  'reflist-all': () => insertRefList('all'),
   date: () => exec('insertText', new Date().toLocaleString([], { day: 'numeric', month: 'short', year: 'numeric', hour: 'numeric', minute: '2-digit' })),
   clear: () => { exec('removeFormat'); exec('formatBlock', '<p>'); },
   addrow: () => tableOp('addrow'),
@@ -2104,6 +2242,19 @@ function updateToolbar() {
 
 // Clicks inside the write-up: file links and checkboxes.
 editor.addEventListener('click', (e) => {
+  const bblock = e.target.closest('.bib-block');
+  if (bblock) {
+    e.preventDefault();
+    const all = bblock.getAttribute('data-scope') === 'all';
+    showCtx(e, [
+      { label: all ? '✓ All References in the Project' : 'All References in the Project', fn: () => { bblock.setAttribute('data-scope', 'all'); scheduleSave(); refreshBibBlocks(); } },
+      { label: all ? 'Only References Cited on This Page' : '✓ Only References Cited on This Page', fn: () => { bblock.setAttribute('data-scope', 'cited'); scheduleSave(); refreshBibBlocks(); } },
+      '-',
+      { label: 'Open References', fn: () => showRefs() },
+      { label: 'Remove Reference List', fn: () => { bblock.remove(); scheduleSave(); } },
+    ]);
+    return;
+  }
   const cchip = e.target.closest('.cite');
   if (cchip) {
     e.preventDefault();
@@ -2381,7 +2532,7 @@ function togglePanel(side) {
 }
 
 // ---------- menu bar and keys ----------
-const EDITOR_CMDS = new Set(['cite', 'p', 'h1', 'h2', 'h3', 'quote', 'code', 'bold', 'italic', 'underline', 'strike', 'highlight', 'ul', 'ol', 'check', 'clear', 'table', 'link', 'date', 'hr', 'addrow', 'addcol', 'delrow', 'delcol', 'deltable']);
+const EDITOR_CMDS = new Set(['cite', 'reflist-cited', 'reflist-all', 'p', 'h1', 'h2', 'h3', 'quote', 'code', 'bold', 'italic', 'underline', 'strike', 'highlight', 'ul', 'ol', 'check', 'clear', 'table', 'link', 'date', 'hr', 'addrow', 'addcol', 'delrow', 'delcol', 'deltable']);
 rd.on('menu', async (cmd) => {
   if (cmd === 'prepare-close') { await saveNow(); rd.readyToClose(); return; }
   if (cmd === 'add-project') return addProject();
@@ -2390,7 +2541,7 @@ rd.on('menu', async (cmd) => {
   if (cmd === 'focus-reset') return focusReset();
   if (!state.project) return;
   if (cmd === 'save') { state.dirty = true; return saveNow(); }
-  if (cmd === 'new-page') return newPage();
+  if (cmd === 'new-page') return newPage('draft');
   if (cmd === 'new-folder') return newFolder();
   if (cmd === 'export-pdf') return exportPage('pdf');
   if (cmd === 'export-docx') return exportPage('docx');
