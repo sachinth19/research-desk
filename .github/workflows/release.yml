@@ -11,16 +11,11 @@ permissions:
   contents: write
 
 jobs:
+  # One Mac builds both versions, so a release needs only one free GitHub Mac.
   build:
-    name: Build (${{ matrix.label }})
+    name: Build (Apple silicon + Intel)
     runs-on: macos-latest
-    strategy:
-      matrix:
-        include:
-          - arch: arm64
-            label: Apple silicon
-          - arch: x64
-            label: Intel
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@v4
 
@@ -32,27 +27,26 @@ jobs:
       - name: Install
         run: npm ci
 
-      - name: Package
-        run: >
-          npx electron-packager . "Research Desk"
-          --platform=darwin --arch=${{ matrix.arch }}
-          --out=dist --overwrite
-          --icon=build/icon.icns
-          --app-bundle-id=org.researchdesk.app
-          --app-category-type=public.app-category.productivity
-          --ignore='^/dist' --ignore='^/test' --ignore='^/.github'
-
-      - name: Sign (ad hoc) and zip
+      - name: Package, sign (ad hoc) and zip
         run: |
-          APP="dist/Research Desk-darwin-${{ matrix.arch }}/Research Desk.app"
-          codesign --force --deep --sign - "$APP"
-          codesign --verify --deep --strict "$APP"
-          ditto -c -k --sequesterRsrc --keepParent "$APP" "Research-Desk-mac-${{ matrix.arch }}.zip"
+          for ARCH in arm64 x64; do
+            npx electron-packager . "Research Desk" \
+              --platform=darwin --arch=$ARCH \
+              --out=dist --overwrite \
+              --icon=build/icon.icns \
+              --app-bundle-id=org.researchdesk.app \
+              --app-category-type=public.app-category.productivity \
+              --ignore='^/dist' --ignore='^/test' --ignore='^/.github'
+            APP="dist/Research Desk-darwin-$ARCH/Research Desk.app"
+            codesign --force --deep --sign - "$APP"
+            codesign --verify --deep --strict "$APP"
+            ditto -c -k --sequesterRsrc --keepParent "$APP" "Research-Desk-mac-$ARCH.zip"
+          done
 
       - uses: actions/upload-artifact@v4
         with:
-          name: Research-Desk-mac-${{ matrix.arch }}
-          path: Research-Desk-mac-${{ matrix.arch }}.zip
+          name: Research-Desk-mac
+          path: Research-Desk-mac-*.zip
 
   release:
     name: Publish release
