@@ -1,0 +1,20 @@
+{
+  "name": "research-desk",
+  "productName": "Research Desk",
+  "version": "1.1.0",
+  "description": "An offline research notebook and file manager: one folder per project, write-ups with file links, and an automatic activity log.",
+  "main": "src/main.js",
+  "license": "MIT",
+  "scripts": {
+    "start": "electron .",
+    "build": "electron-packager . \"Research Desk\" --platform=darwin --arch=arm64 --out=dist --overwrite --icon=build/icon.icns --app-bundle-id=org.researchdesk.app --app-category-type=public.app-category.productivity --ignore=^/dist --ignore=^/test",
+    "postbuild": "codesign --force --deep --sign - \"dist/Research Desk-darwin-arm64/Research Desk.app\""
+  },
+  "devDependencies": {
+    "@electron/packager": "^20.3.1",
+    "electron": "^45.6.1"
+  },
+  "dependencies": {
+    "html-to-docx": "^2.0.0"
+  }
+}
