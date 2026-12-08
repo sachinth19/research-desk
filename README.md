@@ -2,6 +2,16 @@
 
 An offline research notebook and file manager for the Mac. Built for people who work in Stata (or any tool that writes files into a project folder) and want one place to write up what they did, link the files, and keep an automatic record of their work.
 
+## Download and install
+
+1. Go to **Releases** (on the right of this page) and download the zip for your Mac: **Research-Desk-mac-arm64.zip** for Apple silicon (M1 or newer), or **Research-Desk-mac-x64.zip** for an Intel Mac. (Apple menu → About This Mac shows which you have.)
+2. Double-click the zip to unzip it, then drag **Research Desk** into your **Applications** folder.
+3. Open it. The first time, macOS will say it can't verify the developer, because the app isn't registered with Apple. Open **System Settings → Privacy & Security**, scroll down and click **Open Anyway**. You only need to do this once.
+
+Works on Macs with Apple silicon and on Intel Macs.
+
+## Features
+
 - **One folder = one project.** The app only sees the folders you add. Nothing else on your Mac is touched.
 - **Left:** write-up pages and every file in the project folder. Double-click a file to open it in its usual app (Stata for .dta/.do, Word for .docx, Excel for .xlsx). Right-click for Show in Finder, Copy path, or Insert link.
 - **Middle:** a write-up editor with headings, lists, checklists, tables and highlights, from the toolbar or the **Format** and **Insert** menus. Drag a file from the left panel (or from Finder, if it is inside the project) to add a clickable link that shows its path. Nothing is copied or moved.
@@ -63,7 +73,18 @@ npm install
 npm start
 ```
 
-## Build the Mac app
+## Automatic builds
+
+Pushing a version tag builds the app on GitHub Actions for Apple silicon and Intel, and publishes a Release with both zips:
+
+```bash
+git tag v1.2.0
+git push origin v1.2.0
+```
+
+The workflow is in `.github/workflows/release.yml`. You can also run it by hand from the Actions tab (the zips then appear under the run's Artifacts).
+
+## Build the Mac app yourself
 
 On a Mac with Apple silicon:
 

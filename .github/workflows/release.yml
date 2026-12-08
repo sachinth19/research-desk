@@ -1,0 +1,82 @@
+name: Build Mac app
+
+# Runs when you push a version tag (for example: git tag v1.2.0 && git push origin v1.2.0),
+# or by hand from the Actions tab.
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    name: Build (${{ matrix.label }})
+    runs-on: macos-latest
+    strategy:
+      matrix:
+        include:
+          - arch: arm64
+            label: Apple silicon
+          - arch: x64
+            label: Intel
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install
+        run: npm ci
+
+      - name: Package
+        run: >
+          npx electron-packager . "Research Desk"
+          --platform=darwin --arch=${{ matrix.arch }}
+          --out=dist --overwrite
+          --icon=build/icon.icns
+          --app-bundle-id=org.researchdesk.app
+          --app-category-type=public.app-category.productivity
+          --ignore='^/dist' --ignore='^/test' --ignore='^/.github'
+
+      - name: Sign (ad hoc) and zip
+        run: |
+          APP="dist/Research Desk-darwin-${{ matrix.arch }}/Research Desk.app"
+          codesign --force --deep --sign - "$APP"
+          codesign --verify --deep --strict "$APP"
+          ditto -c -k --sequesterRsrc --keepParent "$APP" "Research-Desk-mac-${{ matrix.arch }}.zip"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Research-Desk-mac-${{ matrix.arch }}
+          path: Research-Desk-mac-${{ matrix.arch }}.zip
+
+  release:
+    name: Publish release
+    needs: build
+    if: startsWith(github.ref, 'refs/tags/')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          merge-multiple: true
+
+      - uses: softprops/action-gh-release@v2
+        with:
+          name: Research Desk ${{ github.ref_name }}
+          files: Research-Desk-mac-*.zip
+          body: |
+            Offline research notebook and file manager for Mac.
+
+            **Download**
+            - Mac with Apple silicon (M1 or newer): `Research-Desk-mac-arm64.zip`
+            - Older Mac with Intel processor: `Research-Desk-mac-x64.zip`
+
+            **Install**
+            1. Unzip the download and drag **Research Desk** into **Applications**.
+            2. The first time you open it, macOS will block it because the app isn't registered with Apple. Go to **System Settings → Privacy & Security** and click **Open Anyway**. You only need to do this once.
+
+            Not sure which Mac you have? Apple menu → About This Mac: "Chip: Apple M…" means Apple silicon; "Processor: Intel" means Intel.
