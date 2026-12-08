@@ -1,6 +1,6 @@
 # Research Desk
 
-An offline research notebook and file manager for the Mac. Built for people who work in Stata (or any tool that writes files into a project folder) and want one place to write up what they did, link the files, and keep an automatic record of their work.
+An offline research notebook and file manager for the Mac. Built for people who want one place to write up what they did, link the files, and keep an automatic record of their work.
 
 ## Download and install
 
