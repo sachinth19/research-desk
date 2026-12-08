@@ -357,6 +357,14 @@ function moveMeta(c, from, to) {
       verChanged = true;
     }
   }
+  if (c.refs || fs.existsSync(path.join(metaDir(c.root), 'references.json'))) {
+    const r = loadRefs(c);
+    let refChanged = false;
+    for (const it of r.items) {
+      if (it.file && (it.file === from || it.file.startsWith(from + '/'))) { it.file = to + it.file.slice(from.length); refChanged = true; }
+    }
+    if (refChanged) saveRefs(c);
+  }
   if (tagsChanged) { saveTags(c); if (win && !win.isDestroyed()) win.webContents.send('tags:update', c.tags); }
   if (verChanged) saveVerIndex(c);
   updateLinks(c, from, to);
@@ -437,6 +445,7 @@ const PRINT_CSS = `
   pre, code { font-family: Menlo, monospace; font-size: 9.5pt; } pre { background: #f5f4f0; padding: 8pt; white-space: pre-wrap; }
   mark { background: #fff1a8; } hr { border: 0; border-top: 1px solid #ccc; margin: 14pt 0; }
   .meta { color: #777; font-size: 9pt; margin-bottom: 14pt; }
+  .ref-entry { padding-left: 18pt; text-indent: -18pt; margin: 0 0 6pt; }
   .bars { display: flex; gap: 8pt; align-items: flex-end; height: 90pt; margin: 8pt 0 14pt; }
   .bar { flex: 1; text-align: center; font-size: 8pt; color: #666; }
   .bar i { display: block; background: #2c6e67; border-radius: 3pt 3pt 0 0; margin: 0 auto 3pt; width: 70%; }
@@ -761,6 +770,11 @@ handle('search', (q) => {
     const tagHit = tagQuery ? ptags.some((t) => t.includes(tagQuery)) : ptags.some((t) => t.includes(query));
     if (snippets.length || p.title.toLowerCase().includes(query) || tagHit) res.pages.push({ id: p.id, title: p.title, snippets });
   }
+  res.refs = [];
+  for (const it of loadRefs(c).items) {
+    const hay = `${it.key} ${it.csl.title || ''} ${(it.csl.author || []).map((a) => a.family || a.literal).join(' ')} ${it.csl['container-title'] || ''} ${it.csl.DOI || ''}`.toLowerCase();
+    if (!tagQuery && hay.includes(query)) res.refs.push({ id: it.id, key: it.key, title: it.csl.title || '(untitled)' });
+  }
   const all = [...c.dirs].map((d) => ({ rel: d, dir: true })).concat([...c.known.keys()].map((f) => ({ rel: f, dir: false })));
   for (const f of all) {
     const ft = c.tags.files[f.rel] || [];
@@ -856,6 +870,9 @@ handle('export:reveal', (file) => {
   return !!c;
 });
 handle('time:get', () => requireProject().time);
+handle('open:url', (url) => {
+  if (typeof url === 'string' && /^https?:\/\//i.test(url)) shell.openExternal(url);
+});
 handle('pages:readAll', () => {
   const c = requireProject();
   return listPages(c.root).map((p) => {
@@ -863,6 +880,182 @@ handle('pages:readAll', () => {
     try { html = fs.readFileSync(pageFile(c.root, p.id), 'utf8'); } catch { /* ignore */ }
     return { ...p, html };
   });
+});
+
+// ----- references and citations -----
+const cite = require('./cite');
+const refsPath = (root) => path.join(metaDir(root), 'references.json');
+function loadRefs(c) {
+  if (!c.refs) c.refs = readJSON(refsPath(c.root), { style: 'apa', bibFile: true, items: [] });
+  return c.refs;
+}
+function saveRefs(c) {
+  writeJSON(refsPath(c.root), c.refs);
+  if (c.refs.bibFile) {
+    const target = path.join(c.root, 'references.bib');
+    const text = c.refs.items.length
+      ? `% Kept up to date by Research Desk. Edit references in the app; changes here are overwritten.\n\n${cite.bibtex(c.refs.items)}`
+      : '% Kept up to date by Research Desk. No references yet.\n';
+    let old = null;
+    try { old = fs.readFileSync(target, 'utf8'); } catch { /* none */ }
+    if (old !== text) { expectPaths(c, 'references.bib'); fs.writeFileSync(target, text); }
+  }
+  if (win && !win.isDestroyed()) win.webContents.send('refs:update', refsSummary(c));
+}
+function refsSummary(c) {
+  const r = loadRefs(c);
+  return { style: r.style, bibFile: r.bibFile, items: r.items, styles: cite.STYLES };
+}
+function addRefs(c, entries, source) {
+  const r = loadRefs(c);
+  const taken = new Set(r.items.map((x) => x.key));
+  const added = [], dupes = [];
+  for (const e of entries) {
+    const csl = cite.cleanCSL(e.csl);
+    if (csl._pdf) delete csl._pdf;
+    const dup = csl.DOI && r.items.find((x) => x.csl.DOI && x.csl.DOI.toLowerCase() === csl.DOI.toLowerCase());
+    if (dup) { if (e.file && !dup.file) dup.file = e.file; dupes.push(dup); continue; }
+    let key = e.key && /^[\w:.-]{1,60}$/.test(e.key) && !taken.has(e.key) ? e.key : cite.makeKey(csl, taken);
+    taken.add(key);
+    const item = { id: uid(), key, csl, source: e.source || source || { type: 'manual' }, added: now() };
+    if (e.file) item.file = e.file;
+    r.items.push(item);
+    added.push(item);
+  }
+  if (added.length || dupes.length) saveRefs(c);
+  for (const it of added) addLog({ type: 'reference', text: `Added reference ${it.key}: ${it.csl.title || ''}`.slice(0, 300) });
+  return { added, dupes };
+}
+
+handle('refs:list', () => refsSummary(requireProject()));
+handle('refs:add', async (input) => {
+  const c = requireProject();
+  const text = String(input || '').trim();
+  if (!text) throw new Error('Paste a DOI, a link, a title or BibTeX.');
+  if (text.startsWith('@')) {
+    let parsed;
+    try { parsed = cite.parseBibtex(text); } catch (e) { throw new Error('That BibTeX could not be read: ' + e.message); }
+    if (!parsed.length) throw new Error('No BibTeX entries found.');
+    return addRefs(c, parsed.map((p) => ({ ...p, source: { type: 'bibtex' } })));
+  }
+  const doi = /^(https?:\/\/(dx\.)?doi\.org\/|doi:\s*)?10\.\d{4,9}\//i.test(text) ? cite.normalizeDoi(text) : null;
+  if (doi) return addRefs(c, [{ csl: await cite.fromDOI(doi), source: { type: 'doi', value: doi } }]);
+  if (/^(https?:\/\/|www\.)\S+$/i.test(text) || /^[\w-]+(\.[\w-]+)+\/\S*$/.test(text)) {
+    const r = await cite.fromURL(text, (buf) => cite.fromPDF(buf));
+    if (r.csl) { const res = addRefs(c, [{ csl: r.csl, source: r.source }]); res.partial = r.partial; return res; }
+    return { candidates: r.candidates || [], guess: r.guess || {}, error: r.error, source: r.source };
+  }
+  return { candidates: await cite.searchCrossref(text), guess: { title: text } };
+});
+handle('refs:addDoi', async (doi, extra = {}) => {
+  const c = requireProject();
+  const entry = { csl: await cite.fromDOI(doi), source: { type: 'doi', value: doi } };
+  if (extra.file) entry.file = extra.file;
+  return addRefs(c, [entry]);
+});
+handle('refs:addManual', (csl, key, file) => {
+  const c = requireProject();
+  return addRefs(c, [{ csl, key, file, source: { type: 'manual' } }]);
+});
+handle('refs:fromPdf', async (rel) => {
+  const c = requireProject();
+  const abs = inside(c.root, checkRel(rel));
+  const st = fs.statSync(abs);
+  if (st.size > 200 * 1024 * 1024) throw new Error('That PDF is too large to read.');
+  const existing = loadRefs(c).items.find((x) => x.file === rel);
+  if (existing) return { dupes: [existing], added: [] };
+  const r = await cite.fromPDF(fs.readFileSync(abs));
+  if (r.csl) return addRefs(c, [{ csl: r.csl, file: rel, source: { type: 'pdf', value: rel } }]);
+  return { candidates: r.candidates || [], guess: r.guess || {}, error: r.error, file: rel };
+});
+handle('refs:update', (id, csl, key) => {
+  const c = requireProject();
+  const r = loadRefs(c);
+  const it = r.items.find((x) => x.id === id);
+  if (!it) throw new Error('Reference not found');
+  if (key && key !== it.key) {
+    if (!/^[\w:.-]{1,60}$/.test(key)) throw new Error('Citation keys can use letters, numbers, and : . - _ only.');
+    if (r.items.some((x) => x.key === key && x.id !== id)) throw new Error(`The key “${key}” is already used.`);
+    it.key = key;
+  }
+  it.csl = cite.cleanCSL(csl);
+  saveRefs(c);
+  return it;
+});
+handle('refs:delete', (id) => {
+  const c = requireProject();
+  const r = loadRefs(c);
+  const it = r.items.find((x) => x.id === id);
+  r.items = r.items.filter((x) => x.id !== id);
+  saveRefs(c);
+  if (it) addLog({ type: 'reference', text: `Removed reference ${it.key}` });
+  return true;
+});
+handle('refs:settings', (opts) => {
+  const c = requireProject();
+  const r = loadRefs(c);
+  if (opts && cite.STYLES.some((s) => s.id === opts.style)) r.style = opts.style;
+  if (opts && typeof opts.bibFile === 'boolean') r.bibFile = opts.bibFile;
+  saveRefs(c);
+  return refsSummary(c);
+});
+handle('refs:format', (ids, style) => {
+  const c = requireProject();
+  const r = loadRefs(c);
+  const items = ids ? ids.map((id) => r.items.find((x) => x.id === id)).filter(Boolean) : r.items;
+  const st = style || r.style;
+  const bib = cite.bibliography(items, st);
+  const cites = cite.citations(items, st === 'chicago-notes-bibliography' ? 'chicago-author-date' : st);
+  const notes = st === 'chicago-notes-bibliography' ? cite.citations(items, st) : null;
+  return { style: st, numbered: cite.NUMBERED.has(st), order: bib.order, html: bib.html, cites, notes };
+});
+handle('refs:copy', (ids, what, style) => {
+  const c = requireProject();
+  const r = loadRefs(c);
+  const items = ids.map((id) => r.items.find((x) => x.id === id)).filter(Boolean);
+  const st = style || r.style;
+  if (what === 'bibtex' || what === 'biblatex') { clipboard.writeText(cite.bibtex(items, what)); return true; }
+  if (what === 'key') { clipboard.writeText(items.map((x) => `\\cite{${x.key}}`).join(', ')); return true; }
+  if (what === 'intext') {
+    const t = Object.values(cite.citations(items, st === 'chicago-notes-bibliography' ? 'chicago-author-date' : st)).join('; ');
+    clipboard.writeText(t);
+    return true;
+  }
+  const bib = cite.bibliography(items, st);
+  const entries = bib.order.map((id) => bib.html[id]);
+  const html = entries.map((e) => `<p>${e.replace(/<div class="csl-left-margin">([^<]*)<\/div><div class="csl-right-inline">/g, '$1 ').replace(/<\/?div[^>]*>/g, '')}</p>`).join('');
+  const text = entries.map((e) => entitiesText(e.replace(/<div class="csl-left-margin">([^<]*)<\/div>/g, '$1 ').replace(/<[^>]+>/g, ''))).join('\n');
+  clipboard.write({ text, html });
+  return true;
+});
+function entitiesText(s) {
+  return s.replace(/&#38;|&amp;/g, '&').replace(/&#60;|&lt;/g, '<').replace(/&#62;|&gt;/g, '>').replace(/&#34;|&quot;/g, '"').replace(/&#39;/g, "'").replace(/\s+/g, ' ').trim();
+}
+handle('refs:exportBib', async (kind) => {
+  const c = requireProject();
+  const r = loadRefs(c);
+  const ext = 'bib';
+  const res = await dialog.showSaveDialog(win, {
+    title: kind === 'biblatex' ? 'Export BibLaTeX' : 'Export BibTeX',
+    defaultPath: path.join(c.root, kind === 'biblatex' ? 'references-biblatex.bib' : 'references-export.bib'),
+    filters: [{ name: 'BibTeX', extensions: [ext] }],
+  });
+  if (res.canceled || !res.filePath) return null;
+  fs.writeFileSync(res.filePath, cite.bibtex(r.items, kind));
+  return res.filePath;
+});
+// Formatted citations and reference list for the keys cited in a write-up, in order of first use.
+handle('refs:forDocument', (keys, style) => {
+  const c = requireProject();
+  const r = loadRefs(c);
+  const st = style || r.style;
+  const items = keys.map((k) => r.items.find((x) => x.key === k)).filter(Boolean);
+  const bib = cite.bibliography(items, st);
+  const cites = cite.citations(items, st === 'chicago-notes-bibliography' ? 'chicago-author-date' : st);
+  const notes = st === 'chicago-notes-bibliography' ? cite.citations(items, st) : null;
+  const byKey = {};
+  for (const it of items) byKey[it.key] = { id: it.id, cite: cites[it.id], note: notes ? notes[it.id] : null };
+  return { style: st, numbered: cite.NUMBERED.has(st), notesStyle: !!notes, byKey, bibliography: bib.order.map((id) => bib.html[id]), label: st === 'chicago-notes-bibliography' || st === 'modern-language-association' ? (st === 'modern-language-association' ? 'Works Cited' : 'Bibliography') : 'References' };
 });
 
 handle('log:add', (entry) => {
@@ -934,6 +1127,7 @@ function buildMenu() {
       submenu: [
         item('Table…', 'table', 'CmdOrCtrl+Alt+T'),
         item('Link to File…', 'link', 'CmdOrCtrl+K'),
+        item('Citation…', 'cite', 'CmdOrCtrl+Shift+C'),
         item('Date and Time', 'date', 'CmdOrCtrl+Shift+D'),
         item('Divider', 'hr'),
         { type: 'separator' },
@@ -959,6 +1153,7 @@ function buildMenu() {
         item('Search Everything…', 'search', 'CmdOrCtrl+F'),
         item('Find File', 'find', 'CmdOrCtrl+P'),
         item('Weekly Summary', 'summary', 'CmdOrCtrl+Shift+W'),
+        item('References', 'refs', 'CmdOrCtrl+Shift+R'),
         item('Show / Hide Files Panel', 'toggle-left', 'CmdOrCtrl+Alt+['),
         item('Show / Hide Activity Panel', 'toggle-right', 'CmdOrCtrl+Alt+]'),
         { type: 'separator' },

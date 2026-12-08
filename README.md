@@ -21,12 +21,14 @@ Works on Macs with Apple silicon and on Intel Macs.
 - **Export:** any write-up page to PDF or Word (.docx).
 - **Weekly summary:** hours per day, files new or changed, notes, write-ups edited and open to-dos for any week, with PDF export.
 - **Version history:** each time a text file (.do, .txt, .md, .csv, .tex, .R, .py and similar, up to 2 MB) changes, a copy is kept (last 100 per file). Compare any two saves line by line, restore an old version, or save it as a separate copy.
+- **References and citations:** each project has a References page. Paste a DOI, a link to an article, an article title or BibTeX, or create a citation from a PDF (Research Desk finds the DOI or title on its first pages). Choose APA 7th, MLA 9th, Chicago (author-date or notes), Harvard, IEEE or Vancouver. Copy formatted references (with italics) into Word, insert citations into your write-ups with the Cite button (⌘⇧C), and exports to PDF and Word get the reference list automatically. For LaTeX, `references.bib` in the project folder is kept up to date; use `\cite{key}` and `\bibliography{references}`.
 - **Right:** the activity log. It records files you open, new, changed, moved and removed files (including ones Stata saved while the app was closed, marked "while away"), your own notes, focus sessions and work time.
 - **Top bar:** clock and date, session timer (pauses after 5 minutes of idle), focus timer (25/5, 50/10, 90/15 or 15/3) with Mac notifications.
 
 ## Offline and private
 
-- All network requests are blocked inside the app, and the page has a strict Content Security Policy.
+- The app works offline. The only time it goes online is when you add a reference: it then looks up the details at doi.org and api.crossref.org, or opens the link you pasted. Your PDFs and notes are never uploaded.
+- All other network requests are blocked inside the app, and the page has a strict Content Security Policy.
 - Your notes, log and time records are saved inside each project, in a hidden `.researchdesk` folder:
   - `pages/` – your write-ups (HTML) and `index.json`
   - `activity.jsonl` – the activity log, one JSON entry per line
@@ -34,6 +36,7 @@ Works on Macs with Apple silicon and on Intel Macs.
   - `snapshot.json` – the file list used to spot changes made while the app was closed
   - `tags.json` – tags on files and pages
   - `versions/` – saved copies of text files for version history
+  - `references.json` – your references (the project's `references.bib` is generated from it)
   - `trash/` – deleted write-up pages
 - The list of projects is in `~/Library/Application Support/Research Desk/projects.json`.
 
@@ -54,6 +57,8 @@ Because everything lives in the project folder, copying or backing up the folder
 | New folder | ⌘⇧N |
 | Export page as PDF / Word | ⌘E / ⌘⇧E |
 | Weekly summary | ⌘⇧W |
+| References | ⌘⇧R |
+| Insert citation | ⌘⇧C |
 | Files panel: rename, duplicate, trash | Return, ⌘D, ⌘⌫ |
 | Files panel: copy, cut, paste | ⌘C, ⌘X, ⌘V |
 | New write-up page | ⌘N |
@@ -110,4 +115,4 @@ build/icon.icns          app icon
 
 ## License
 
-MIT. See `LICENSE`.
+MIT. See `LICENSE`. The citation style files in `src/csl` come from the [Citation Style Language project](https://github.com/citation-style-language/styles) and are licensed under CC BY-SA 3.0.

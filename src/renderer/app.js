@@ -40,6 +40,9 @@ const state = {
   tagFilter: null,
   view: 'page',
   weekOffset: 0,
+  refs: null,
+  refFmt: null,
+  refFilter: '',
   filter: '',
   logFilter: 'all',
   todaySeconds: 0,
@@ -337,6 +340,8 @@ async function openProject(id) {
   state.view = 'page';
   state.pageId = null;
   state.todaySeconds = 0;
+  state.refFilter = '';
+  try { state.refs = await rd.refs.list(); } catch { state.refs = null; }
   showEditorView();
 
   $('#home').classList.add('hidden');
@@ -603,6 +608,8 @@ function selectionMenu(rels) {
   if (one) items.push({ label: 'Copy Full Path', fn: async () => { await rd.files.copyPath(one); toast('Path copied'); } });
   items.push({ label: n > 1 ? `Tag ${n} Items…` : 'Tags…', fn: () => editTags('files', rels) });
   if (one && !isDir && isTextFile(one)) items.push({ label: 'Version History…', fn: () => showHistory(one) });
+  const pdfs = rels.filter((r) => ext(r) === 'pdf');
+  if (pdfs.length) items.push({ label: pdfs.length > 1 ? `Create ${pdfs.length} Citations` : 'Create Citation', fn: async () => { for (const p of pdfs) await citeFromPdf(p); } });
   items.push('-');
   items.push({ label: 'Move to Trash', danger: true, fn: () => trashItems(rels) });
   return items;
@@ -862,7 +869,12 @@ function renderPages() {
     class: 'prow special' + (state.view === 'summary' ? ' active' : ''), title: 'Hours, files and notes for the week',
     onclick: () => showSummary(state.view === 'summary' ? state.weekOffset : 0),
   }, h('span', { class: 'picon' }, svg('<svg viewBox="0 0 16 16" width="13" height="13"><path d="M2.5 13.5V8M6.2 13.5V4.5M9.8 13.5V7M13.5 13.5V2.5" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>')), h('span', { class: 'pname' }, 'Weekly summary'));
-  $('#pages').replaceChildren(summaryRow, ...state.pages.map((p) => h('div', {
+  const nRefs = state.refs && state.refs.items ? state.refs.items.length : 0;
+  const refsRow = h('div', {
+    class: 'prow special' + (state.view === 'refs' ? ' active' : ''), title: 'Citations for this project (⌘⇧R)',
+    onclick: () => showRefs(),
+  }, h('span', { class: 'picon' }, '❝'), h('span', { class: 'pname' }, 'References'), nRefs ? h('span', { class: 'pcount' }, nRefs) : null);
+  $('#pages').replaceChildren(summaryRow, refsRow, ...state.pages.map((p) => h('div', {
     class: 'prow' + (p.id === state.pageId && state.view === 'page' ? ' active' : ''),
     title: `Last edited ${timeAgo(p.updated)}`,
     onclick: () => openPage(p.id),
@@ -881,6 +893,7 @@ function renderPages() {
 function showEditorView() {
   state.view = 'page';
   $('#summaryView').classList.add('hidden');
+  $('#refsView').classList.add('hidden');
   $('#toolbar').classList.remove('hidden');
   $('#editorScroll').classList.remove('hidden');
 }
@@ -895,14 +908,16 @@ async function openPage(id) {
   localStorage.setItem('page:' + state.project.id, id);
   editor.innerHTML = sanitize(html);
   refreshChips();
+  refreshCites();
   renderPages();
   setSaveState('Saved');
   $('#editorScroll').scrollTop = 0;
 }
 
 // ----- export -----
-function exportBody() {
+async function exportBody() {
   const clone = editor.cloneNode(true);
+  const refsHtml = await citationsForExport(clone);
   for (const c of $$('.file-link', clone)) {
     const code = document.createElement('code');
     code.textContent = c.getAttribute('data-path');
@@ -916,13 +931,14 @@ function exportBody() {
     ul.removeAttribute('class');
     ul.setAttribute('style', 'list-style:none;padding-left:4pt');
   }
-  return clone.innerHTML;
+  return clone.innerHTML + refsHtml;
 }
 async function exportPage(format) {
   if (!state.pageId || state.view !== 'page') { toast('Open a write-up page to export it.'); return; }
   await saveNow();
   const p = state.pages.find((x) => x.id === state.pageId);
-  let html = exportBody();
+  let html;
+  try { html = await exportBody(); } catch (e) { toast('Could not prepare the reference list: ' + errMsg(e)); return; }
   if (format === 'docx') html = html.replace(/<mark>/g, '<span style="background-color:#fff1a8">').replace(/<\/mark>/g, '</span>');
   try {
     setSaveState('Exporting…');
@@ -1007,6 +1023,10 @@ async function searchAll() {
             h('div', { class: 'sr-title' }, '¶ ', ...highlightText(p.title, qq), tagDots(state.tags.pages[p.id])),
             ...p.snippets.map((s) => h('div', { class: 'sr-snip' }, ...highlightText(s, qq)))));
         }
+      }
+      if (r.refs && r.refs.length) {
+        g.push(head(`References · ${r.refs.length}`));
+        for (const x of r.refs) g.push(h('div', { class: 'sr-row', onclick: () => { done(); showRefs(x.id); } }, h('div', { class: 'sr-title' }, '❝ ', ...highlightText(x.title, qq)), h('div', { class: 'sr-snip' }, ...highlightText(x.key, qq))));
       }
       if (r.files.length) {
         g.push(head(`Files · ${r.files.length}${r.files.length >= 80 ? '+' : ''}`));
@@ -1168,6 +1188,438 @@ async function showHistory(rel) {
   }, { wide: true, focus: 'button.primary' });
 }
 
+// ----- references -----
+const REF_TYPES = [
+  ['article-journal', 'Journal article'], ['book', 'Book'], ['chapter', 'Book chapter'], ['report', 'Report / working paper'],
+  ['thesis', 'Thesis'], ['paper-conference', 'Conference paper'], ['webpage', 'Web page'], ['dataset', 'Dataset'],
+  ['article-newspaper', 'Newspaper article'], ['article', 'Preprint / other'],
+];
+const CSL_ALLOWED = new Set(['I', 'B', 'EM', 'STRONG', 'SUP', 'SUB', 'SPAN', 'DIV', 'BR']);
+function cslHtml(html) {
+  // Formatted references come from the citation engine; keep only simple formatting.
+  const doc = new DOMParser().parseFromString(`<body>${html || ''}</body>`, 'text/html');
+  (function clean(n) {
+    for (const ch of [...n.childNodes]) {
+      if (ch.nodeType === 3) continue;
+      if (ch.nodeType !== 1 || !CSL_ALLOWED.has(ch.tagName)) { if (ch.nodeType === 1) { clean(ch); ch.replaceWith(...ch.childNodes); } else ch.remove(); continue; }
+      const cls = ch.getAttribute('class');
+      for (const a of [...ch.attributes]) ch.removeAttribute(a.name);
+      if (cls && /^csl-(left-margin|right-inline|indent|block)$/.test(cls)) ch.setAttribute('class', cls);
+      clean(ch);
+    }
+  })(doc.body);
+  const frag = document.createDocumentFragment();
+  frag.append(...doc.body.childNodes);
+  return frag;
+}
+const refName = (n) => n.family ? (n.given ? `${n.family}, ${n.given}` : n.family) : (n.literal || '');
+const refYear = (csl) => (csl.issued && csl.issued['date-parts'] && csl.issued['date-parts'][0] ? csl.issued['date-parts'][0][0] : '');
+
+async function showRefs(focusId) {
+  if (!state.project) return;
+  await saveNow();
+  state.view = 'refs';
+  $('#toolbar').classList.add('hidden');
+  $('#editorScroll').classList.add('hidden');
+  $('#summaryView').classList.add('hidden');
+  $('#refsView').classList.remove('hidden');
+  state.refs = await rd.refs.list();
+  renderPages();
+  await renderRefs();
+  if (focusId) flashRef(focusId);
+}
+function hideRefs() { $('#refsView').classList.add('hidden'); }
+function flashRef(id) {
+  const el = $(`.ref-card[data-id="${CSS.escape(id)}"]`);
+  if (el) { el.scrollIntoView({ block: 'center' }); el.classList.add('flash'); }
+}
+
+async function renderRefs() {
+  const r = state.refs;
+  const fmt = await rd.refs.format(null, r.style);
+  state.refFmt = fmt;
+  const view = $('#refsView');
+  const keepInput = view.querySelector('.ref-input');
+  const prevValue = keepInput ? keepInput.value : '';
+  const input = h('input', { class: 'ref-input', type: 'text', placeholder: 'Paste a DOI, a link, an article title or BibTeX, then press Return', spellcheck: 'false', value: prevValue });
+  const addBtn = h('button', { class: 'btn primary' }, 'Add');
+  const go = () => addRefInput(input.value, input, addBtn);
+  input.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); go(); } });
+  addBtn.addEventListener('click', go);
+  const styleSel = h('select', { class: 'ref-style', title: 'Citation style' }, ...r.styles.map((s) => h('option', { value: s.id }, s.label)));
+  styleSel.value = r.style;
+  styleSel.addEventListener('change', async () => {
+    state.refs = await rd.refs.settings({ style: styleSel.value });
+    await renderRefs();
+    refreshCites();
+  });
+  const filter = h('input', { class: 'filter ref-filter', type: 'search', placeholder: 'Filter references', value: state.refFilter || '' });
+  filter.addEventListener('input', () => { state.refFilter = filter.value; drawList(); });
+  const moreBtn = h('button', { class: 'btn', title: 'More', 'data-pop': '' }, '⋯');
+  moreBtn.addEventListener('click', (e) => showCtx(e, [
+    { label: 'Copy All (formatted)', fn: () => copyRefs(r.items.map((x) => x.id), 'bib') },
+    { label: 'Copy All as BibTeX', fn: () => copyRefs(r.items.map((x) => x.id), 'bibtex') },
+    '-',
+    { label: 'Export BibTeX File…', fn: async () => { const f = await rd.refs.exportBib('bibtex'); if (f) toast(`Saved ${shortPath(f)}`); } },
+    { label: 'Export BibLaTeX File…', fn: async () => { const f = await rd.refs.exportBib('biblatex'); if (f) toast(`Saved ${shortPath(f)}`); } },
+    '-',
+    { label: `${r.bibFile ? '✓ ' : ''}Keep references.bib Up to Date`, fn: async () => { state.refs = await rd.refs.settings({ bibFile: !r.bibFile }); renderRefs(); } },
+    { label: 'Add a Reference by Hand…', fn: () => editRef(null, {}) },
+  ]));
+  const list = h('div', { class: 'ref-list' });
+  const drawList = () => {
+    const f = (state.refFilter || '').trim().toLowerCase();
+    const byId = new Map(r.items.map((x) => [x.id, x]));
+    const ids = fmt.order.filter((id) => byId.has(id));
+    for (const it of r.items) if (!ids.includes(it.id)) ids.push(it.id);
+    const cards = [];
+    for (const id of ids) {
+      const it = byId.get(id);
+      const hay = `${it.key} ${it.csl.title || ''} ${(it.csl.author || []).map(refName).join(' ')} ${it.csl['container-title'] || ''} ${refYear(it.csl)}`.toLowerCase();
+      if (f && !hay.includes(f)) continue;
+      cards.push(refCard(it, fmt));
+    }
+    if (!r.items.length) {
+      cards.push(h('div', { class: 'ref-empty' },
+        h('h3', {}, 'No references yet'),
+        h('p', {}, 'Paste a DOI (like 10.1038/nature14539), a link to an article, an article title, or BibTeX into the box above. Or click “From a PDF…”, or drag a PDF from the Files panel onto this page.'),
+        h('p', {}, 'Citations are looked up online from doi.org and Crossref when you add them. Nothing else leaves your Mac.')));
+    } else if (!cards.length) cards.push(h('div', { class: 'empty' }, 'No references match.'));
+    list.replaceChildren(...cards);
+  };
+  drawList();
+  const status = h('span', { class: 'ref-status' }, `${r.items.length} reference${r.items.length === 1 ? '' : 's'}`,
+    r.bibFile ? h('span', { title: 'Updated automatically. Use \\bibliography{references} in LaTeX.' }, ' · references.bib kept up to date') : null);
+  view.replaceChildren(
+    h('div', { class: 'refs-bar' }, input, addBtn, h('button', { class: 'btn', onclick: pickPdfForRef }, 'From a PDF…')),
+    h('div', { class: 'refs-sub' }, styleSel, filter, status, h('span', { class: 'tspacer' }), moreBtn),
+    h('div', { class: 'refs-scroll' }, list));
+  // Drop PDFs from the Files panel onto the page.
+  view.ondragover = (e) => { if ([...e.dataTransfer.types].includes('application/x-rd-paths')) { e.preventDefault(); view.classList.add('drop'); } };
+  view.ondragleave = (e) => { if (!view.contains(e.relatedTarget)) view.classList.remove('drop'); };
+  view.ondrop = async (e) => {
+    view.classList.remove('drop');
+    const raw = e.dataTransfer.getData('application/x-rd-paths');
+    if (!raw) return;
+    e.preventDefault();
+    const pdfs = JSON.parse(raw).filter((x) => ext(x) === 'pdf');
+    if (!pdfs.length) { toast('Drop PDF files here to create citations.'); return; }
+    for (const p of pdfs) await citeFromPdf(p);
+  };
+}
+
+function refCard(it, fmt) {
+  const csl = it.csl;
+  const text = h('div', { class: 'ref-text' }, fmt.html[it.id] ? cslHtml(fmt.html[it.id]) : (csl.title || it.key));
+  const meta = h('div', { class: 'ref-meta' },
+    h('button', { class: 'ref-key', title: 'Copy \\cite{…} for LaTeX', onclick: () => copyRefs([it.id], 'key') }, `\\cite{${it.key}}`),
+    fmt.cites[it.id] ? h('span', { class: 'ref-intext', title: 'In-text citation' }, fmt.cites[it.id]) : null,
+    it.file ? h('button', { class: 'ref-src', title: `Open ${it.file}`, onclick: () => openFile(it.file) }, badge(it.file), baseName(it.file)) : null,
+    csl.DOI ? h('button', { class: 'ref-src', title: 'Open the article page', onclick: () => rd.openUrl(`https://doi.org/${csl.DOI}`) }, 'DOI') : (csl.URL ? h('button', { class: 'ref-src', title: csl.URL, onclick: () => rd.openUrl(csl.URL) }, 'Link') : null),
+    h('span', { class: 'tspacer' }),
+    h('button', { class: 'ref-act', onclick: () => copyRefs([it.id], 'bib') }, 'Copy'),
+    h('button', { class: 'ref-act', onclick: () => copyRefs([it.id], 'intext') }, 'Copy in-text'),
+    h('button', { class: 'ref-act', onclick: () => copyRefs([it.id], 'bibtex') }, 'BibTeX'),
+    h('button', { class: 'ref-act', title: 'Insert this citation in the write-up you were last editing', onclick: () => citeIntoPage([it.key]) }, 'Cite in write-up'),
+    h('button', {
+      class: 'ref-act more', title: 'More', onclick: (e) => showCtx(e, [
+        { label: 'Edit…', fn: () => editRef(it) },
+        it.file ? { label: 'Open PDF', fn: () => openFile(it.file) } : null,
+        it.file ? { label: 'Show PDF in Files Panel', fn: () => revealInTree(it.file) } : null,
+        { label: 'Copy as BibLaTeX', fn: () => copyRefs([it.id], 'biblatex') },
+        '-',
+        { label: 'Delete Reference…', danger: true, fn: async () => {
+          if (await confirmBox({ title: `Delete ${it.key}?`, text: 'Citations to it in your write-ups will show as missing. Any linked PDF is not touched.', ok: 'Delete', danger: true })) await rd.refs.remove(it.id);
+        } },
+      ]),
+    }, '⋯'));
+  return h('div', { class: 'ref-card', 'data-id': it.id }, text, meta);
+}
+
+async function copyRefs(ids, what) {
+  try { await rd.refs.copy(ids, what, state.refs.style); toast(what === 'bibtex' || what === 'biblatex' ? 'BibTeX copied' : what === 'key' ? 'LaTeX \\cite copied' : what === 'intext' ? 'In-text citation copied' : 'Reference copied, with formatting'); } catch (e) { toast(errMsg(e)); }
+}
+
+async function addRefInput(text, input, btn) {
+  text = String(text || '').trim();
+  if (!text) { input && input.focus(); return; }
+  const label = btn ? btn.textContent : '';
+  if (btn) { btn.disabled = true; btn.textContent = 'Looking up…'; }
+  try {
+    const res = await rd.refs.add(text);
+    if (await handleRefResult(res, {})) { if (input) input.value = ''; }
+  } catch (e) {
+    const add = await confirmBox({ title: 'Couldn’t add that', text: errMsg(e), ok: 'Add by Hand' });
+    if (add) editRef(null, /^10\.|doi/i.test(text) ? { DOI: text } : /^https?:/i.test(text) ? { URL: text } : { title: text });
+  } finally {
+    if (btn) { btn.disabled = false; btn.textContent = label; }
+  }
+}
+
+// Returns true when something was added.
+async function handleRefResult(res, ctx) {
+  if (res.added && res.added.length) {
+    state.refs = await rd.refs.list();
+    if (state.view === 'refs') { await renderRefs(); flashRef(res.added[0].id); }
+    toast(res.added.length > 1 ? `Added ${res.added.length} references` : `Added ${res.added[0].key}` + (res.partial ? '. Only web page details were found; check them with Edit.' : ''));
+    return true;
+  }
+  if (res.dupes && res.dupes.length) {
+    toast(`Already in your references: ${res.dupes.map((d) => d.key).join(', ')}`);
+    if (state.view === 'refs') flashRef(res.dupes[0].id);
+    return true;
+  }
+  const file = ctx.file || res.file;
+  if (res.candidates && res.candidates.length) {
+    const pick = await modal((done) => [
+      h('h3', {}, 'Which one is it?'),
+      h('p', {}, res.guess && res.guess.title ? `Matches on Crossref for “${res.guess.title}”` : 'Matches on Crossref'),
+      h('div', { class: 'cand-list' }, ...res.candidates.map((c) => h('div', { class: 'cand', onclick: () => done({ doi: c.doi }) },
+        h('div', { class: 'cand-title' }, c.title),
+        h('div', { class: 'cand-sub' }, [c.authors, c.year, c.container].filter(Boolean).join(' · ')),
+        h('div', { class: 'cand-doi' }, c.doi)))),
+      h('div', { class: 'modal-actions spread' },
+        h('button', { class: 'btn', onclick: () => done({ manual: true }) }, 'None of these: add by hand'),
+        h('button', { class: 'btn', onclick: () => done(null) }, 'Cancel')),
+    ], { wide: true, focus: '.btn' });
+    if (!pick) return false;
+    if (pick.manual) return editRef(null, res.guess || {}, file);
+    try { return handleRefResult(await rd.refs.addDoi(pick.doi, { file }), ctx); } catch (e) { toast(errMsg(e)); return false; }
+  }
+  const msg = res.error || 'No matches were found.';
+  const ok = await confirmBox({ title: 'Couldn’t find it automatically', text: `${msg} You can type in the details instead.`, ok: 'Add by Hand' });
+  if (ok) return editRef(null, res.guess || {}, file);
+  return false;
+}
+
+async function pickPdfForRef() {
+  const pdfs = [...state.files].filter((f) => ext(f) === 'pdf').sort();
+  if (!pdfs.length) { toast('There are no PDFs in this project folder yet. Drag one into the Files panel first.'); return; }
+  const rel = await modal((done) => {
+    const input = h('input', { type: 'search', placeholder: 'Find a PDF…', spellcheck: 'false' });
+    const list = h('div', { class: 'picker-list' });
+    const draw = () => {
+      const f = input.value.trim().toLowerCase();
+      list.replaceChildren(...pdfs.filter((p) => !f || p.toLowerCase().includes(f)).slice(0, 300).map((p) => h('div', { class: 'picker-row', onclick: () => done(p) }, badge(p), h('span', { class: 'pr-path' }, p))));
+    };
+    input.addEventListener('input', draw);
+    draw();
+    return [h('h3', {}, 'Create a citation from a PDF'), h('p', {}, 'Research Desk reads the DOI or title from the first pages and looks up the full details.'), input, list,
+      h('div', { class: 'modal-actions' }, h('button', { class: 'btn', onclick: () => done(null) }, 'Cancel'))];
+  });
+  if (rel) citeFromPdf(rel);
+}
+async function citeFromPdf(rel) {
+  if (state.view !== 'refs') await showRefs();
+  toast(`Reading ${baseName(rel)}…`);
+  try { await handleRefResult(await rd.refs.fromPdf(rel), { file: rel }); } catch (e) { toast(errMsg(e)); }
+}
+
+async function editRef(it, prefill = {}, file) {
+  const csl = it ? JSON.parse(JSON.stringify(it.csl)) : { type: 'article-journal', ...('title' in prefill ? { title: prefill.title } : {}), ...(prefill.DOI ? { DOI: prefill.DOI } : {}), ...(prefill.URL ? { URL: prefill.URL } : {}) };
+  const res = await modal((done) => {
+    const f = {};
+    const field = (label, name, value, attrs = {}) => {
+      const el = attrs.multiline ? h('textarea', { rows: 3, spellcheck: 'false' }) : h('input', { type: 'text', spellcheck: 'false', placeholder: attrs.placeholder || '' });
+      el.value = value || '';
+      f[name] = el;
+      return h('label', { class: 'rf' + (attrs.wide ? ' wide' : '') }, h('span', {}, label), el);
+    };
+    const type = h('select', {}, ...REF_TYPES.map(([v, l]) => h('option', { value: v }, l)));
+    type.value = REF_TYPES.some(([v]) => v === csl.type) ? csl.type : 'article';
+    const save = () => {
+      const out = { ...csl, type: type.value };
+      const set = (k, v) => { v = (v || '').trim(); if (v) out[k] = v; else delete out[k]; };
+      set('title', f.title.value);
+      set('container-title', f.container.value);
+      set('volume', f.volume.value);
+      set('issue', f.issue.value);
+      set('page', f.page.value.replace(/\s*[–—-]+\s*/g, '-'));
+      set('publisher', f.publisher.value);
+      set('DOI', f.doi.value.replace(/^(https?:\/\/(dx\.)?doi\.org\/|doi:\s*)/i, ''));
+      set('URL', f.url.value);
+      const names = f.authors.value.split('\n').map((l) => l.trim()).filter(Boolean).map((l) => {
+        if (l.includes(',')) { const [family, given] = l.split(/,\s*/, 2); return given ? { family, given } : { family }; }
+        const parts = l.split(/\s+/);
+        return parts.length > 1 ? { family: parts.pop(), given: parts.join(' ') } : { literal: l };
+      });
+      if (names.length) out.author = names; else delete out.author;
+      const y = f.year.value.trim();
+      const old = csl.issued && csl.issued['date-parts'] && csl.issued['date-parts'][0];
+      if (/^\d{4}$/.test(y)) out.issued = { 'date-parts': [old && old[0] === Number(y) ? old : [Number(y)]] };
+      else if (!y) delete out.issued;
+      if (!out.title) { toast('Please give it a title.'); return; }
+      done({ csl: out, key: f.key ? f.key.value.trim() : undefined });
+    };
+    return [
+      h('h3', {}, it ? `Edit ${it.key}` : 'Add a reference'),
+      h('div', { class: 'ref-form' },
+        h('label', { class: 'rf' }, h('span', {}, 'Type'), type),
+        field('Year', 'year', refYear(csl) ? String(refYear(csl)) : '', { placeholder: '2024' }),
+        field('Title', 'title', csl.title, { wide: true }),
+        field('Authors, one per line as “Family, Given”', 'authors', (csl.author || []).map(refName).join('\n'), { wide: true, multiline: true }),
+        field('Journal, book or website', 'container', csl['container-title'], { wide: true }),
+        field('Volume', 'volume', csl.volume),
+        field('Issue', 'issue', csl.issue),
+        field('Pages', 'page', csl.page, { placeholder: '772-793' }),
+        field('Publisher or institution', 'publisher', csl.publisher),
+        field('DOI', 'doi', csl.DOI, { placeholder: '10.xxxx/…' }),
+        field('URL', 'url', csl.URL),
+        it ? field('Citation key (for LaTeX)', 'key', it.key) : null),
+      h('div', { class: 'modal-actions' },
+        h('button', { class: 'btn', onclick: () => done(null) }, 'Cancel'),
+        h('button', { class: 'btn primary', onclick: save }, it ? 'Save' : 'Add')),
+    ];
+  }, { wide: true, focus: 'input[type=text]' });
+  if (!res) return false;
+  try {
+    if (it) await rd.refs.update(it.id, res.csl, res.key);
+    else { const r = await rd.refs.addManual(res.csl, null, file); return handleRefResult(r, {}); }
+    state.refs = await rd.refs.list();
+    if (state.view === 'refs') renderRefs();
+    refreshCites();
+    return true;
+  } catch (e) { toast(errMsg(e)); return false; }
+}
+
+// ----- citations inside write-ups -----
+function makeCite(keys) {
+  const k = keys.join(',');
+  return h('span', { class: 'cite', 'data-key': k, contenteditable: 'false', title: k }, `(${keys.join('; ')})`);
+}
+function docCiteKeys() {
+  const keys = [];
+  for (const c of $$('.cite', editor)) for (const k of c.getAttribute('data-key').split(',')) if (k && !keys.includes(k)) keys.push(k);
+  return keys;
+}
+function joinCites(parts, numbered) {
+  if (numbered) return parts.join(', ');
+  const paren = parts.every((p) => /^\(.*\)$/.test(p));
+  const inner = parts.map((p) => (paren ? p.slice(1, -1) : p));
+  return paren ? `(${inner.join('; ')})` : inner.join('; ');
+}
+let citeSeq = 0;
+async function refreshCites() {
+  if (!state.project || !state.pageId) return;
+  const chips = $$('.cite', editor);
+  if (!chips.length) return;
+  const my = ++citeSeq;
+  let d;
+  try { d = await rd.refs.forDocument(docCiteKeys()); } catch { return; }
+  if (my !== citeSeq) return;
+  state.citeDoc = d;
+  for (const c of chips) {
+    const keys = c.getAttribute('data-key').split(',').filter(Boolean);
+    const found = keys.map((k) => d.byKey[k]);
+    const missing = keys.filter((k, i) => !found[i]);
+    c.classList.toggle('missing', missing.length > 0);
+    const parts = found.filter(Boolean).map((x) => x.cite);
+    c.textContent = parts.length ? joinCites(parts, d.numbered) + (missing.length ? ` [missing: ${missing.join(', ')}]` : '') : `[missing: ${missing.join(', ')}]`;
+    c.title = missing.length ? `No reference with key ${missing.join(', ')} in this project` : `${keys.join(', ')} · click for options`;
+  }
+}
+async function citeIntoPage(keys) {
+  const id = state.pageId || (state.pages[0] && state.pages[0].id);
+  if (!id) return;
+  if (state.view !== 'page') { hideRefs(); state.pageId = null; await openPage(id); }
+  insertCiteChip(keys);
+}
+function insertCiteChip(keys) {
+  restoreRange();
+  const range = getSelection().getRangeAt(0);
+  const host = range.startContainer.nodeType === 1 ? range.startContainer : range.startContainer.parentElement;
+  const inChip = host && host.closest('.cite, .file-link');
+  if (inChip) { range.setStartAfter(inChip); range.collapse(true); }
+  const chip = makeCite(keys);
+  const space = document.createTextNode('\u00a0');
+  const sc = range.startContainer;
+  const before = sc.nodeType === 3 ? sc.textContent.slice(0, range.startOffset) : '';
+  range.insertNode(space);
+  range.insertNode(chip);
+  if (before && !/[\s\u00a0(\[]$/.test(before)) chip.before(document.createTextNode(' '));
+  const r = document.createRange();
+  r.setStartAfter(space);
+  r.collapse(true);
+  getSelection().removeAllRanges();
+  getSelection().addRange(r);
+  state.lastRange = r.cloneRange();
+  scheduleSave();
+  refreshCites();
+}
+async function citePicker() {
+  if (!state.pageId) return;
+  const saved = state.lastRange;
+  const r = state.refs && state.refs.items ? state.refs : await rd.refs.list();
+  state.refs = r;
+  if (!r.items.length) {
+    if (await confirmBox({ title: 'No references yet', text: 'Add references first: paste a DOI, link or title, or create one from a PDF.', ok: 'Open References' })) showRefs();
+    return;
+  }
+  const keys = await modal((done) => {
+    const chosen = new Set();
+    const input = h('input', { type: 'search', placeholder: 'Find by author, title, year or key…', spellcheck: 'false' });
+    const list = h('div', { class: 'picker-list' });
+    const btn = h('button', { class: 'btn primary', onclick: () => done(chosen.size ? [...chosen] : null) }, 'Insert');
+    const draw = () => {
+      const f = input.value.trim().toLowerCase();
+      list.replaceChildren(...r.items.filter((it) => !f || `${it.key} ${it.csl.title || ''} ${(it.csl.author || []).map(refName).join(' ')} ${refYear(it.csl)}`.toLowerCase().includes(f)).map((it) => {
+        const cb = h('input', { type: 'checkbox' });
+        cb.checked = chosen.has(it.key);
+        const row = h('label', { class: 'picker-row cite-row' }, cb,
+          h('span', { class: 'cr-main' }, h('b', {}, `${(it.csl.author || [])[0] ? ((it.csl.author[0].family || it.csl.author[0].literal) + ((it.csl.author || []).length > 1 ? ' et al.' : '')) : ''} ${refYear(it.csl)}`), ' ', it.csl.title || ''),
+          h('code', {}, it.key));
+        cb.addEventListener('change', () => { if (cb.checked) chosen.add(it.key); else chosen.delete(it.key); btn.textContent = chosen.size > 1 ? `Insert ${chosen.size} together` : 'Insert'; });
+        row.addEventListener('dblclick', () => done([it.key]));
+        return row;
+      }));
+    };
+    input.addEventListener('input', draw);
+    input.addEventListener('keydown', (e) => { if (e.key === 'Enter') { const first = list.querySelector('input[type=checkbox]'); if (chosen.size) done([...chosen]); else if (first) { first.click(); done([...chosen]); } } });
+    draw();
+    return [h('h3', {}, 'Insert citation'), h('p', {}, 'Tick one or more references. Several ticked together become one citation, like (Card & Krueger, 1994; LeCun et al., 2015).'), input, list,
+      h('div', { class: 'modal-actions' }, h('button', { class: 'btn', onclick: () => done(null) }, 'Cancel'), btn)];
+  });
+  if (!keys) return;
+  state.lastRange = saved;
+  insertCiteChip(keys);
+}
+
+// Turn citation chips into plain text and add the reference list, for PDF and Word export.
+async function citationsForExport(root) {
+  const chips = $$('.cite', root);
+  if (!chips.length) return '';
+  const keys = [];
+  for (const c of chips) for (const k of c.getAttribute('data-key').split(',')) if (k && !keys.includes(k)) keys.push(k);
+  const d = await rd.refs.forDocument(keys);
+  const notes = [];
+  for (const c of chips) {
+    const found = c.getAttribute('data-key').split(',').map((k) => d.byKey[k]).filter(Boolean);
+    if (d.notesStyle) {
+      notes.push(found.map((x) => x.note).join(' '));
+      const sup = document.createElement('sup');
+      sup.textContent = String(notes.length);
+      c.replaceWith(sup);
+    } else {
+      const prev = c.previousSibling;
+      const pad = prev && prev.nodeType === 3 && prev.textContent && !/[\s(\[]$/.test(prev.textContent) ? ' ' : '';
+      c.replaceWith(document.createTextNode(found.length ? pad + joinCites(found.map((x) => x.cite), d.numbered) : ''));
+    }
+  }
+  const entry = (html) => `<p class="ref-entry">${html.replace(/<div class="csl-left-margin">([^<]*)<\/div><div class="csl-right-inline">/g, '$1 ').replace(/<\/?div[^>]*>/g, '')}</p>`;
+  let out = '';
+  if (notes.length) out += `<h2>Notes</h2><ol>${notes.map((n) => `<li>${escapeHTML(n)}</li>`).join('')}</ol>`;
+  out += `<h2>${escapeHTML(d.label)}</h2>${d.bibliography.map(entry).join('')}`;
+  return out;
+}
+
+rd.on('refs:update', async (data) => {
+  if (!state.project) return;
+  state.refs = data;
+  renderPages();
+  if (state.view === 'refs') await renderRefs();
+  refreshCites();
+});
+
 // ----- weekly summary -----
 function mondayOf(d) {
   const x = new Date(d);
@@ -1180,6 +1632,7 @@ async function showSummary(offset = 0) {
   await saveNow();
   state.view = 'summary';
   state.weekOffset = offset;
+  $('#refsView').classList.add('hidden');
   $('#toolbar').classList.add('hidden');
   $('#editorScroll').classList.add('hidden');
   $('#summaryView').classList.remove('hidden');
@@ -1368,6 +1821,10 @@ function cleanNode(node) {
     if (ch.nodeType !== Node.ELEMENT_NODE) { ch.remove(); continue; }
     const tag = ch.tagName;
     if (DROP.has(tag) || tag.includes(':')) { ch.remove(); continue; }
+    if (tag === 'SPAN' && ch.classList.contains('cite') && ch.getAttribute('data-key')) {
+      ch.replaceWith(makeCite(ch.getAttribute('data-key').split(',').filter((k) => /^[\w:.-]{1,60}$/.test(k))));
+      continue;
+    }
     if (tag === 'SPAN' && ch.classList.contains('file-link') && ch.getAttribute('data-path')) {
       ch.replaceWith(makeChip(ch.getAttribute('data-path')));
       continue;
@@ -1603,6 +2060,7 @@ const COMMANDS = {
   hr: () => exec('insertHorizontalRule'),
   table: () => tablePicker(),
   link: linkPicker,
+  cite: () => citePicker(),
   date: () => exec('insertText', new Date().toLocaleString([], { day: 'numeric', month: 'short', year: 'numeric', hour: 'numeric', minute: '2-digit' })),
   clear: () => { exec('removeFormat'); exec('formatBlock', '<p>'); },
   addrow: () => tableOp('addrow'),
@@ -1646,6 +2104,18 @@ function updateToolbar() {
 
 // Clicks inside the write-up: file links and checkboxes.
 editor.addEventListener('click', (e) => {
+  const cchip = e.target.closest('.cite');
+  if (cchip) {
+    e.preventDefault();
+    const keys = cchip.getAttribute('data-key').split(',');
+    const items = (state.refs && state.refs.items || []).filter((x) => keys.includes(x.key));
+    showCtx(e, [
+      ...items.map((it) => ({ label: `${it.key}: ${(it.csl.title || '').slice(0, 60)}${(it.csl.title || '').length > 60 ? '…' : ''}`, fn: () => showRefs(it.id) })),
+      '-',
+      { label: 'Remove Citation', fn: () => { cchip.remove(); scheduleSave(); } },
+    ]);
+    return;
+  }
   const chip = e.target.closest('.file-link');
   if (chip) { e.preventDefault(); openFile(chip.getAttribute('data-path')); return; }
   const li = e.target.closest('ul.checklist > li');
@@ -1763,6 +2233,7 @@ const LOG_META = {
   tagged: { icon: '#', label: 'Tagged', cls: 'note' },
   restored: { icon: '↺', label: 'Restored an earlier version of', cls: 'mod' },
   exported: { icon: '⇪', label: 'Exported', cls: 'note' },
+  reference: { icon: '❝', label: 'Reference', cls: 'note' },
 };
 const LOG_SUFFIX = {
   moved: (e) => ` (was ${e.path2})`,
@@ -1778,7 +2249,7 @@ const FILTERS = {
   all: () => true,
   files: (e) => FILE_LOG_TYPES.includes(e.type),
   opened: (e) => e.type === 'opened',
-  notes: (e) => ['note', 'page', 'tagged', 'exported'].includes(e.type),
+  notes: (e) => ['note', 'page', 'tagged', 'exported', 'reference'].includes(e.type),
   time: (e) => ['session', 'session-start', 'focus', 'project'].includes(e.type),
 };
 
@@ -1910,7 +2381,7 @@ function togglePanel(side) {
 }
 
 // ---------- menu bar and keys ----------
-const EDITOR_CMDS = new Set(['p', 'h1', 'h2', 'h3', 'quote', 'code', 'bold', 'italic', 'underline', 'strike', 'highlight', 'ul', 'ol', 'check', 'clear', 'table', 'link', 'date', 'hr', 'addrow', 'addcol', 'delrow', 'delcol', 'deltable']);
+const EDITOR_CMDS = new Set(['cite', 'p', 'h1', 'h2', 'h3', 'quote', 'code', 'bold', 'italic', 'underline', 'strike', 'highlight', 'ul', 'ol', 'check', 'clear', 'table', 'link', 'date', 'hr', 'addrow', 'addcol', 'delrow', 'delcol', 'deltable']);
 rd.on('menu', async (cmd) => {
   if (cmd === 'prepare-close') { await saveNow(); rd.readyToClose(); return; }
   if (cmd === 'add-project') return addProject();
@@ -1925,6 +2396,7 @@ rd.on('menu', async (cmd) => {
   if (cmd === 'export-docx') return exportPage('docx');
   if (cmd === 'search') { if ($('#modalWrap').classList.contains('hidden')) searchAll(); return; }
   if (cmd === 'summary') return showSummary(0);
+  if (cmd === 'refs') return showRefs();
   if (cmd === 'find') { if (ws.classList.contains('no-left')) togglePanel('left'); $('#treeFilter').focus(); $('#treeFilter').select(); return; }
   if (cmd === 'log-note') { if (ws.classList.contains('no-right')) togglePanel('right'); noteBox.focus(); return; }
   if (cmd === 'toggle-left') return togglePanel('left');

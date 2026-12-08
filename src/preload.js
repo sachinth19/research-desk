@@ -3,7 +3,7 @@
 const { contextBridge, ipcRenderer, webUtils } = require('electron');
 
 const inv = (ch, ...a) => ipcRenderer.invoke(ch, ...a);
-const EVENTS = ['log:new', 'tree:update', 'time:update', 'menu', 'tags:update', 'links:update'];
+const EVENTS = ['log:new', 'tree:update', 'time:update', 'menu', 'tags:update', 'links:update', 'refs:update'];
 
 contextBridge.exposeInMainWorld('rd', {
   projects: {
@@ -50,9 +50,24 @@ contextBridge.exposeInMainWorld('rd', {
     restore: (rel, ts) => inv('versions:restore', rel, ts),
     saveCopy: (rel, ts) => inv('versions:saveCopy', rel, ts),
   },
+  refs: {
+    list: () => inv('refs:list'),
+    add: (input) => inv('refs:add', input),
+    addDoi: (doi, extra) => inv('refs:addDoi', doi, extra),
+    addManual: (csl, key, file) => inv('refs:addManual', csl, key, file),
+    fromPdf: (rel) => inv('refs:fromPdf', rel),
+    update: (id, csl, key) => inv('refs:update', id, csl, key),
+    remove: (id) => inv('refs:delete', id),
+    settings: (opts) => inv('refs:settings', opts),
+    format: (ids, style) => inv('refs:format', ids, style),
+    copy: (ids, what, style) => inv('refs:copy', ids, what, style),
+    exportBib: (kind) => inv('refs:exportBib', kind),
+    forDocument: (keys, style) => inv('refs:forDocument', keys, style),
+  },
   exportDoc: (format, title, html) => inv('export', format, title, html),
   revealExport: (file) => inv('export:reveal', file),
   timeData: () => inv('time:get'),
+  openUrl: (url) => inv('open:url', url),
   pagesAll: () => inv('pages:readAll'),
   pages: {
     read: (id) => inv('pages:read', id),
