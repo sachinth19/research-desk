@@ -39,7 +39,8 @@ jobs:
               --ignore='^/dist' --ignore='^/test' --ignore='^/.github' \
               --ignore='^/node_modules/pdfjs-dist/(build|web|types|image_decoders)(/|$)' \
               --ignore='^/node_modules/pdfjs-dist/legacy/(web|image_decoders)(/|$)' \
-              --ignore='\.map$'
+              --ignore='\.map$' \
+              --ignore='^/node_modules/mathjax/(?!(es5|es5/tex-svg-full\.js|package\.json)$)'
             APP="dist/Research Desk-darwin-$ARCH/Research Desk.app"
             codesign --force --deep --sign - "$APP"
             codesign --verify --deep --strict "$APP"

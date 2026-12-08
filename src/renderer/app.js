@@ -924,6 +924,8 @@ async function openPage(id) {
   state.pageId = id;
   localStorage.setItem('page:' + state.project.id, id);
   editor.innerHTML = sanitize(html);
+  applyPageStyle(state.pages.find((x) => x.id === id));
+  if ($('.tb-tab.active') && $('.tb-tab.active').dataset.tab === 'equation') { eq.editing = null; eq.tex = ''; showTab('home'); }
   refreshChips();
   refreshCites();
   renderPages();
@@ -932,14 +934,34 @@ async function openPage(id) {
 }
 
 // ----- export -----
-async function exportBody() {
+async function exportBody(format) {
   await refreshBibBlocks();
   const clone = editor.cloneNode(true);
+  const origMath = $$('.math', editor);
+  const cloneMath = $$('.math', clone);
+  for (let i = 0; i < cloneMath.length; i++) {
+    const m = cloneMath[i];
+    const display = m.getAttribute('data-display') === '1';
+    if (format === 'docx') {
+      let img = null;
+      try { img = await mathToImg(origMath[i]); } catch { img = null; }
+      const el = img
+        ? Object.assign(document.createElement('img'), { src: img.src, width: img.w, height: img.h, alt: m.getAttribute('data-tex') })
+        : Object.assign(document.createElement('code'), { textContent: m.getAttribute('data-tex') });
+      if (display) { const p = document.createElement('p'); p.setAttribute('style', 'text-align:center'); p.append(el); m.replaceWith(p); } else m.replaceWith(el);
+    } else {
+      const wrap = document.createElement(display ? 'div' : 'span');
+      wrap.setAttribute('style', display ? 'text-align:center;margin:8pt 0' : 'display:inline-block;vertical-align:middle');
+      wrap.append(...m.childNodes);
+      m.replaceWith(wrap);
+    }
+  }
   const hasBlock = !!clone.querySelector('.bib-block');
   let refsHtml = await citationsForExport(clone);
   if (hasBlock) {
     refsHtml = refsHtml.replace(/<h2>(References|Works Cited|Bibliography)<\/h2>[\s\S]*$/, '');
     for (const b of $$('.bib-block', clone)) {
+      if (!b.querySelector('.bib-entry')) { b.remove(); continue; }
       const out = document.createElement('div');
       out.innerHTML = `<h2>${escapeHTML(b.querySelector('h2').textContent)}</h2>` +
         [...b.querySelectorAll('.bib-entry')].map((p) => `<p class="ref-entry">${p.innerHTML.replace(/<div class="csl-left-margin">([^<]*)<\/div><div class="csl-right-inline">/g, '$1 ').replace(/<\/?div[^>]*>/g, '')}</p>`).join('');
@@ -966,11 +988,11 @@ async function exportPage(format) {
   await saveNow();
   const p = state.pages.find((x) => x.id === state.pageId);
   let html;
-  try { html = await exportBody(); } catch (e) { toast('Could not prepare the reference list: ' + errMsg(e)); return; }
+  try { html = await exportBody(format); } catch (e) { toast('Could not prepare the page for export: ' + errMsg(e)); return; }
   if (format === 'docx') html = html.replace(/<mark>/g, '<span style="background-color:#fff1a8">').replace(/<\/mark>/g, '</span>');
   try {
     setSaveState('Exporting…');
-    const file = await rd.exportDoc(format, p ? p.title : 'Write-up', html);
+    const file = await rd.exportDoc(format, p ? p.title : 'Write-up', html, { font: p && p.font ? FONT_STACK.get(p.font) : '', fontName: p && p.font ? p.font : '', size: p && p.size ? p.size : null });
     setSaveState('Saved');
     if (file) toast(`Exported to ${shortPath(file)}`);
   } catch (e) { setSaveState('Saved'); toast('Export failed: ' + errMsg(e)); }
@@ -1923,7 +1945,9 @@ async function saveNow() {
   if (!state.dirty || !state.pageId || !state.project) return;
   state.dirty = false;
   try {
-    const meta = await rd.pages.write(state.pageId, editor.innerHTML);
+    const out = editor.cloneNode(true);
+    for (const m of out.querySelectorAll('.math')) m.replaceChildren();
+    const meta = await rd.pages.write(state.pageId, out.innerHTML);
     const p = state.pages.find((x) => x.id === state.pageId);
     if (p && meta) p.updated = meta.updated;
     setSaveState('Saved ' + fmtTime(Date.now()));
@@ -1948,6 +1972,20 @@ function cleanNode(node) {
     if (ch.nodeType !== Node.ELEMENT_NODE) { ch.remove(); continue; }
     const tag = ch.tagName;
     if (DROP.has(tag) || tag.includes(':')) { ch.remove(); continue; }
+    if (tag === 'SPAN' && ch.classList.contains('math') && ch.getAttribute('data-tex')) {
+      ch.replaceWith(makeMath(ch.getAttribute('data-tex').slice(0, 5000), ch.getAttribute('data-display') === '1'));
+      continue;
+    }
+    if (tag === 'SPAN' && ch.getAttribute('style') && !ch.classList.length && cleanStyle(ch)) {
+      for (const a of [...ch.attributes]) if (a.name !== 'style') ch.removeAttribute(a.name);
+      cleanNode(ch);
+      continue;
+    }
+    if (tag === 'FONT' && ch.getAttribute('face')) {
+      const sp = document.createElement('span');
+      sp.style.fontFamily = ch.getAttribute('face');
+      if (cleanStyle(sp)) { cleanNode(ch); sp.append(...ch.childNodes); ch.replaceWith(sp); continue; }
+    }
     if (tag === 'DIV' && ch.classList.contains('bib-block')) {
       ch.replaceWith(makeBibBlock(ch.getAttribute('data-scope') === 'all' ? 'all' : 'cited'));
       continue;
@@ -2198,6 +2236,12 @@ const COMMANDS = {
   link: linkPicker,
   cite: () => citePicker(),
   'reflist-cited': () => insertRefList('cited'),
+  reflist: () => showPop($('.tbtn[data-cmd=reflist]'), h('div', {},
+    h('div', { class: 'pop-title' }, 'Reference list'),
+    h('div', { class: 'ctx-item', onclick: () => { hidePop(); insertRefList('cited'); } }, 'Only references cited on this page'),
+    h('div', { class: 'ctx-item', onclick: () => { hidePop(); insertRefList('all'); } }, 'All references in the project'))),
+  equation: () => startEquation(null),
+  pagefont: () => pageFontDialog(),
   'reflist-all': () => insertRefList('all'),
   date: () => exec('insertText', new Date().toLocaleString([], { day: 'numeric', month: 'short', year: 'numeric', hour: 'numeric', minute: '2-digit' })),
   clear: () => { exec('removeFormat'); exec('formatBlock', '<p>'); },
@@ -2210,7 +2254,7 @@ const COMMANDS = {
 
 for (const b of $$('.tbtn')) {
   b.addEventListener('mousedown', (e) => e.preventDefault()); // keep the text selection
-  if (b.dataset.cmd === 'table') b.setAttribute('data-pop', '');
+  if (b.dataset.cmd === 'table' || b.dataset.cmd === 'reflist') b.setAttribute('data-pop', '');
   b.addEventListener('click', (e) => {
     const cmd = b.dataset.cmd;
     if (cmd === 'table') tablePicker(e.currentTarget);
@@ -2237,11 +2281,18 @@ function updateToolbar() {
   set('check', isCheck);
   const block = closestInEditor('h1, h2, h3, blockquote, pre');
   $('#blockSelect').value = block ? block.tagName.toLowerCase() : 'p';
+  const styled = closestInEditor('span[style]');
+  const fam = styled && styled.style.fontFamily ? firstFamily(styled.style.fontFamily) : '';
+  $('#fontSelect').value = FONT_STACK.has(fam) ? fam : '';
+  const szEl = closestInEditor('span[style*="font-size"]');
+  $('#sizeSelect').value = szEl ? String(parseFloat(szEl.style.fontSize)) : '';
   $('#tableTools').classList.toggle('hidden', !closestInEditor('td, th'));
 }
 
 // Clicks inside the write-up: file links and checkboxes.
 editor.addEventListener('click', (e) => {
+  const mth = e.target.closest('.math');
+  if (mth) { e.preventDefault(); startEquation(mth); return; }
   const bblock = e.target.closest('.bib-block');
   if (bblock) {
     e.preventDefault();
@@ -2361,6 +2412,294 @@ editor.addEventListener('keydown', (e) => {
     COMMANDS[cmd]();
   }
 });
+
+// ---------- toolbar tabs ----------
+function showTab(name) {
+  for (const t of $$('.tb-tab')) t.classList.toggle('active', t.dataset.tab === name);
+  for (const p of $$('.tb-row')) p.classList.toggle('hidden', p.dataset.pane !== name);
+  if (name === 'equation') renderEqPane();
+}
+for (const t of $$('.tb-tab')) {
+  t.addEventListener('mousedown', (e) => e.preventDefault());
+  t.addEventListener('click', () => showTab(t.dataset.tab));
+}
+
+// ---------- fonts ----------
+const FONTS = [
+  ['', 'Default font'],
+  ['Times New Roman', "'Times New Roman', Times, serif"],
+  ['Georgia', 'Georgia, serif'],
+  ['Palatino', "Palatino, 'Palatino Linotype', 'Book Antiqua', serif"],
+  ['Baskerville', "Baskerville, 'Baskerville Old Face', serif"],
+  ['Garamond', "Garamond, 'EB Garamond', 'Hoefler Text', serif"],
+  ['Hoefler Text', "'Hoefler Text', serif"],
+  ['Charter', "Charter, 'Bitstream Charter', serif"],
+  ['Iowan Old Style', "'Iowan Old Style', serif"],
+  ['Cambria', 'Cambria, Georgia, serif'],
+  ['Didot', 'Didot, serif'],
+  ['Calibri', "Calibri, Carlito, 'Helvetica Neue', sans-serif"],
+  ['Arial', 'Arial, Helvetica, sans-serif'],
+  ['Helvetica Neue', "'Helvetica Neue', Helvetica, sans-serif"],
+  ['Avenir Next', "'Avenir Next', Avenir, sans-serif"],
+  ['Gill Sans', "'Gill Sans', 'Gill Sans MT', sans-serif"],
+  ['Optima', 'Optima, sans-serif'],
+  ['Futura', 'Futura, sans-serif'],
+  ['Verdana', 'Verdana, sans-serif'],
+  ['Trebuchet MS', "'Trebuchet MS', sans-serif"],
+  ['SF Pro', '-apple-system, BlinkMacSystemFont, sans-serif'],
+  ['Courier New', "'Courier New', Courier, monospace"],
+  ['Menlo', 'Menlo, Monaco, monospace'],
+];
+const FONT_STACK = new Map(FONTS.filter(([n]) => n).map(([n, st]) => [n, st]));
+const SIZES = [9, 10, 10.5, 11, 12, 13, 14, 16, 18, 20, 24, 28, 32, 40];
+const firstFamily = (css) => String(css || '').split(',')[0].trim().replace(/^['"]|['"]$/g, '');
+function fontOptions(sel, withDefault = true) {
+  sel.replaceChildren(...FONTS.filter(([n]) => withDefault || n).map(([n]) => {
+    const o = h('option', { value: n }, n || 'Default font');
+    if (n) o.style.fontFamily = FONT_STACK.get(n);
+    return o;
+  }));
+}
+fontOptions($('#fontSelect'));
+$('#sizeSelect').replaceChildren(h('option', { value: '' }, 'Size'), ...SIZES.map((n) => h('option', { value: String(n) }, `${n} pt`)));
+function applyInlineStyle(cmd, value) {
+  restoreRange();
+  document.execCommand('styleWithCSS', false, true);
+  document.execCommand(cmd, false, value);
+  document.execCommand('styleWithCSS', false, false);
+}
+$('#fontSelect').addEventListener('change', (e) => {
+  const name = e.target.value;
+  if (!name) { applyInlineStyle('fontName', 'inherit'); }
+  else applyInlineStyle('fontName', FONT_STACK.get(name));
+  scheduleSave();
+});
+$('#sizeSelect').addEventListener('change', (e) => {
+  const pt = e.target.value;
+  if (!pt) return;
+  // Chromium only knows sizes 1-7; mark with 7, then replace with the real size.
+  applyInlineStyle('fontSize', '7');
+  for (const el of $$('span[style*="xxx-large"], font[size="7"]', editor)) {
+    const span = document.createElement('span');
+    span.style.fontSize = `${pt}pt`;
+    if (el.tagName === 'FONT') { span.append(...el.childNodes); el.replaceWith(span); } else el.style.fontSize = `${pt}pt`;
+  }
+  scheduleSave();
+});
+function cleanStyle(el) {
+  // Keep only a font from the list and a size in pt; drop all other inline styling.
+  const fam = firstFamily(el.style.fontFamily);
+  const size = el.style.fontSize;
+  const keepFam = fam && FONT_STACK.has(fam) ? FONT_STACK.get(fam) : (fam === 'inherit' ? '' : (FONTS.find(([, st]) => firstFamily(st) === fam) || [])[1] || '');
+  const keepSize = /^\d{1,2}(\.\d)?pt$/.test(size) ? size : '';
+  el.removeAttribute('style');
+  if (keepFam) el.style.fontFamily = keepFam;
+  if (keepSize) el.style.fontSize = keepSize;
+  return !!(keepFam || keepSize);
+}
+
+// Page-wide font and size, stored with the page.
+function applyPageStyle(p) {
+  const ws2 = $('#editor');
+  ws2.style.setProperty('--page-font', p && p.font && FONT_STACK.has(p.font) ? FONT_STACK.get(p.font) : '');
+  ws2.style.setProperty('--page-size', p && p.size ? `${p.size}pt` : '');
+  if (!(p && p.font)) ws2.style.removeProperty('--page-font');
+  if (!(p && p.size)) ws2.style.removeProperty('--page-size');
+}
+async function pageFontDialog() {
+  const p = state.pages.find((x) => x.id === state.pageId);
+  if (!p) return;
+  const res = await modal((done) => {
+    const f = h('select', {});
+    fontOptions(f);
+    f.value = p.font || '';
+    const sz = h('select', {}, h('option', { value: '' }, 'Default size'), ...SIZES.map((n) => h('option', { value: String(n) }, `${n} pt`)));
+    sz.value = p.size ? String(p.size) : '';
+    const preview = h('p', { class: 'font-preview' }, 'The quick brown fox jumps over the lazy dog. Minimum wages and employment, 1994.');
+    const upd = () => { preview.style.fontFamily = FONT_STACK.get(f.value) || ''; preview.style.fontSize = sz.value ? `${sz.value}pt` : ''; };
+    f.addEventListener('change', upd); sz.addEventListener('change', upd); upd();
+    return [h('h3', {}, 'Page font'), h('p', {}, `Sets the font and size for all of “${p.title}”, in the app and in PDF and Word exports. Text you have styled separately keeps its own font.`),
+      h('label', {}, 'Font'), f, h('label', {}, 'Size'), sz, preview,
+      h('div', { class: 'modal-actions' }, h('button', { class: 'btn', onclick: () => done(null) }, 'Cancel'), h('button', { class: 'btn primary', onclick: () => done({ font: f.value, size: sz.value ? Number(sz.value) : null }) }, 'Apply'))];
+  }, { focus: 'select' });
+  if (!res) return;
+  const u = await rd.pages.setStyle(p.id, res.font, res.size);
+  if (u) { p.font = u.font; p.size = u.size; }
+  applyPageStyle(p);
+}
+
+// ---------- equations ----------
+const mathReady = () => !!(window.MathJax && MathJax.tex2svg);
+function renderTex(tex, display) {
+  if (!mathReady()) return h('span', { class: 'math-raw' }, tex);
+  try {
+    const node = MathJax.tex2svg(tex, { display });
+    for (const a of node.querySelectorAll('mjx-assistive-mml')) a.remove();
+    const err = node.querySelector('[data-mjx-error]');
+    if (err) return h('span', { class: 'math-error', title: err.getAttribute('data-mjx-error') }, tex);
+    return node;
+  } catch (e) {
+    return h('span', { class: 'math-error', title: String(e.message || e) }, tex);
+  }
+}
+if (window.MathJax && MathJax.startup && MathJax.startup.promise) {
+  MathJax.startup.promise.then(() => {
+    try { document.head.append(MathJax.svgStylesheet()); } catch { /* ignore */ }
+    if (state.pageId) rerenderMath();
+  });
+}
+function makeMath(tex, display) {
+  const el = h('span', { class: 'math' + (display ? ' display' : ''), 'data-tex': tex, 'data-display': display ? '1' : '0', contenteditable: 'false', title: 'Equation: click to edit' });
+  el.append(renderTex(tex, display));
+  return el;
+}
+function rerenderMath(root = editor) {
+  for (const m of $$('.math', root)) m.replaceChildren(renderTex(m.getAttribute('data-tex'), m.getAttribute('data-display') === '1'));
+}
+const EQ_GROUPS = [
+  ['Basic', [['x²', '^{2}'], ['xᵢ', '_{i}'], ['a⁄b', '\\frac{a}{b}'], ['√x', '\\sqrt{x}'], ['ⁿ√x', '\\sqrt[n]{x}'], ['∑', '\\sum_{i=1}^{n}'], ['∏', '\\prod_{i=1}^{n}'], ['∫', '\\int_{a}^{b}'], ['lim', '\\lim_{x \\to \\infty}'], ['log', '\\log'], ['ln', '\\ln'], ['exp', '\\exp'], ['( )', '\\left( \\right)'], ['[ ]', '\\left[ \\right]'], ['| |', '\\left| \\right|'], ['‖ ‖', '\\lVert \\rVert']]],
+  ['Greek', [['α', '\\alpha'], ['β', '\\beta'], ['γ', '\\gamma'], ['δ', '\\delta'], ['ε', '\\varepsilon'], ['θ', '\\theta'], ['λ', '\\lambda'], ['μ', '\\mu'], ['π', '\\pi'], ['ρ', '\\rho'], ['σ', '\\sigma'], ['τ', '\\tau'], ['φ', '\\phi'], ['χ', '\\chi'], ['ψ', '\\psi'], ['ω', '\\omega'], ['Γ', '\\Gamma'], ['Δ', '\\Delta'], ['Σ', '\\Sigma'], ['Ω', '\\Omega']]],
+  ['Operators', [['±', '\\pm'], ['×', '\\times'], ['÷', '\\div'], ['·', '\\cdot'], ['≤', '\\leq'], ['≥', '\\geq'], ['≠', '\\neq'], ['≈', '\\approx'], ['≡', '\\equiv'], ['∝', '\\propto'], ['∼', '\\sim'], ['∈', '\\in'], ['∉', '\\notin'], ['⊂', '\\subset'], ['∪', '\\cup'], ['∩', '\\cap'], ['∀', '\\forall'], ['∃', '\\exists'], ['∞', '\\infty'], ['∂', '\\partial'], ['∇', '\\nabla'], ['…', '\\ldots']]],
+  ['Arrows', [['→', '\\to'], ['←', '\\leftarrow'], ['⇒', '\\Rightarrow'], ['⇔', '\\Leftrightarrow'], ['↦', '\\mapsto'], ['→ᵈ', '\\xrightarrow{d}'], ['→ᵖ', '\\xrightarrow{p}']]],
+  ['Accents', [['x̂', '\\hat{x}'], ['x̄', '\\bar{x}'], ['x̃', '\\tilde{x}'], ['ẋ', '\\dot{x}'], ['x⃗', '\\vec{x}'], ['x′', "x'"], ['𝐱', '\\mathbf{x}'], ['ℝ', '\\mathbb{R}'], ['𝔼', '\\mathbb{E}'], ['𝒩', '\\mathcal{N}'], ['text', '\\text{}']]],
+  ['Structures', [['matrix', '\\begin{pmatrix} a & b \\\\ c & d \\end{pmatrix}'], ['cases', 'f(x) = \\begin{cases} 1 & x > 0 \\\\ 0 & \\text{otherwise} \\end{cases}'], ['aligned', '\\begin{aligned} y &= a + b \\\\ &= c \\end{aligned}'], ['binom', '\\binom{n}{k}'], ['overbrace', '\\overbrace{a+b}^{\\text{label}}'], ['underbrace', '\\underbrace{a+b}_{\\text{label}}']]],
+  ['Econometrics', [
+    ['Regression', 'y_{i} = \\beta_{0} + \\beta_{1} x_{i} + \\varepsilon_{i}'],
+    ['Panel FE', 'y_{it} = \\alpha_{i} + \\lambda_{t} + \\beta x_{it} + \\varepsilon_{it}'],
+    ['DiD', 'y_{it} = \\alpha + \\beta\\, \\text{Treat}_{i} + \\gamma\\, \\text{Post}_{t} + \\delta\\, (\\text{Treat}_{i} \\times \\text{Post}_{t}) + \\varepsilon_{it}'],
+    ['OLS β̂', '\\hat{\\beta} = (X^{\\top} X)^{-1} X^{\\top} y'],
+    ['Log wage', '\\ln w_{i} = \\alpha + \\beta\\, \\text{Female}_{i} + X_{i}^{\\top}\\gamma + u_{i}'],
+    ['Oaxaca', '\\bar{y}_{m} - \\bar{y}_{f} = (\\bar{X}_{m} - \\bar{X}_{f})^{\\top}\\hat{\\beta}_{m} + \\bar{X}_{f}^{\\top}(\\hat{\\beta}_{m} - \\hat{\\beta}_{f})'],
+    ['E[y|x]', '\\mathbb{E}[y \\mid x]'],
+    ['Var', '\\operatorname{Var}(\\hat{\\beta})'],
+    ['Normal', '\\varepsilon \\sim \\mathcal{N}(0, \\sigma^{2})'],
+    ['plim', '\\operatorname*{plim}_{n \\to \\infty} \\hat{\\theta} = \\theta'],
+    ['Logit', 'P(y_{i}=1 \\mid x_{i}) = \\frac{e^{x_{i}^{\\top}\\beta}}{1 + e^{x_{i}^{\\top}\\beta}}'],
+    ['Loss', '\\min_{\\theta} \\frac{1}{n}\\sum_{i=1}^{n} \\ell(y_{i}, f_{\\theta}(x_{i}))'],
+  ]],
+];
+const eq = { tex: '', display: true, editing: null, group: 'Basic', savedRange: null };
+function renderEqPane() {
+  const pane = $('#eqPane');
+  const input = h('textarea', { class: 'eq-input', rows: 2, spellcheck: 'false', placeholder: 'Type LaTeX, e.g. y_i = \\beta_0 + \\beta_1 x_i + \\varepsilon_i   or use the buttons below' });
+  input.value = eq.tex;
+  const preview = h('div', { class: 'eq-preview' });
+  const draw = () => {
+    eq.tex = input.value;
+    preview.replaceChildren(eq.tex.trim() ? renderTex(eq.tex, eq.display) : h('span', { class: 'eq-hint' }, 'Preview appears here'));
+  };
+  input.addEventListener('input', draw);
+  input.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) { e.preventDefault(); commitEq(); }
+    if (e.key === 'Escape') { e.preventDefault(); cancelEq(); }
+  });
+  const insertSnippet = (snip) => {
+    const s0 = input.selectionStart, s1 = input.selectionEnd;
+    const v = input.value;
+    const pad = s0 > 0 && /[\w}]$/.test(v.slice(0, s0)) && /^\\/.test(snip) ? ' ' : '';
+    input.value = v.slice(0, s0) + pad + snip + v.slice(s1);
+    // Put the cursor in the first empty {} or after the snippet.
+    const start = s0 + pad.length;
+    const emptyAt = snip.indexOf('{}');
+    const pos = emptyAt >= 0 ? start + emptyAt + 1 : start + snip.length;
+    input.focus();
+    input.setSelectionRange(pos, pos);
+    draw();
+  };
+  const modeBtn = (label, val) => h('button', { class: 'seg' + (eq.display === val ? ' on' : ''), onclick: () => { eq.display = val; renderEqPane(); } }, label);
+  const groups = h('div', { class: 'eq-groups' }, ...EQ_GROUPS.map(([g]) => h('button', { class: 'eq-gtab' + (eq.group === g ? ' on' : ''), onclick: () => { eq.group = g; renderEqPane(); } }, g)));
+  const items = (EQ_GROUPS.find(([g]) => g === eq.group) || EQ_GROUPS[0])[1];
+  const palette = h('div', { class: 'eq-palette' + (eq.group === 'Econometrics' || eq.group === 'Structures' ? ' wide' : '') },
+    ...items.map(([label, snip]) => h('button', { class: 'eq-sym', title: snip, onmousedown: (e) => e.preventDefault(), onclick: () => insertSnippet(snip) }, label)));
+  pane.replaceChildren(
+    h('div', { class: 'eq-top' },
+      h('div', { class: 'eq-edit' }, input, preview),
+      h('div', { class: 'eq-actions' },
+        h('div', { class: 'segs' }, modeBtn('Inline', false), modeBtn('Display', true)),
+        h('button', { class: 'btn primary', onclick: commitEq }, eq.editing ? 'Update' : 'Insert'),
+        eq.editing ? h('button', { class: 'btn', onclick: () => { const m = eq.editing; cancelEq(); m.remove(); scheduleSave(); } }, 'Delete') : null,
+        h('button', { class: 'btn', onclick: cancelEq }, 'Cancel'))),
+    groups, palette);
+  draw();
+  setTimeout(() => input.focus(), 0);
+}
+function startEquation(existing) {
+  if (!state.pageId || state.view !== 'page') return;
+  eq.savedRange = state.lastRange;
+  if (existing) { eq.editing = existing; eq.tex = existing.getAttribute('data-tex'); eq.display = existing.getAttribute('data-display') === '1'; }
+  else { eq.editing = null; eq.tex = ''; }
+  showTab('equation');
+}
+function commitEq() {
+  const tex = eq.tex.trim();
+  if (!tex) { toast('Type an equation first.'); return; }
+  if (eq.editing && editor.contains(eq.editing)) {
+    eq.editing.replaceWith(makeMath(tex, eq.display));
+  } else {
+    state.lastRange = eq.savedRange || state.lastRange;
+    restoreRange();
+    const range = getSelection().getRangeAt(0);
+    const host = range.startContainer.nodeType === 1 ? range.startContainer : range.startContainer.parentElement;
+    const inChip = host && host.closest('.cite, .file-link, .math, .bib-block');
+    if (inChip) { range.setStartAfter(inChip); range.collapse(true); }
+    const m = makeMath(tex, eq.display);
+    const space = document.createTextNode(' ');
+    range.insertNode(space);
+    range.insertNode(m);
+    const r = document.createRange();
+    r.setStartAfter(space);
+    r.collapse(true);
+    getSelection().removeAllRanges();
+    getSelection().addRange(r);
+    state.lastRange = r.cloneRange();
+  }
+  scheduleSave();
+  eq.editing = null;
+  eq.tex = '';
+  showTab('home');
+}
+function cancelEq() {
+  eq.editing = null;
+  eq.tex = '';
+  showTab('home');
+  if (eq.savedRange) { state.lastRange = eq.savedRange; restoreRange(); }
+}
+// Equations become pictures in Word exports, sharp at 3x.
+async function mathToImg(original) {
+  const svgEl = original.querySelector('svg');
+  if (!svgEl) return null;
+  const rect = svgEl.getBoundingClientRect();
+  const w = Math.max(1, Math.ceil(rect.width)), hgt = Math.max(1, Math.ceil(rect.height));
+  const clone = svgEl.cloneNode(true);
+  clone.setAttribute('width', w);
+  clone.setAttribute('height', hgt);
+  clone.setAttribute('xmlns', 'http://www.w3.org/2000/svg');
+  clone.style.color = '#000';
+  const xml = new XMLSerializer().serializeToString(clone).replace(/currentColor/g, '#000');
+  const img = new Image();
+  img.src = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(xml);
+  await img.decode();
+  const scale = 3;
+  const canvas = document.createElement('canvas');
+  canvas.width = w * scale;
+  canvas.height = hgt * scale;
+  const ctx = canvas.getContext('2d');
+  ctx.scale(scale, scale);
+  ctx.drawImage(img, 0, 0, w, hgt);
+  return { src: canvas.toDataURL('image/png'), w, h: hgt };
+}
+
+// ---------- themes ----------
+const darkMq = matchMedia('(prefers-color-scheme: dark)');
+let themeSetting = localStorage.getItem('theme') || 'system';
+function applyTheme() {
+  const t = themeSetting === 'system' ? (darkMq.matches ? 'dark' : 'light') : themeSetting;
+  document.documentElement.setAttribute('data-theme', t);
+}
+applyTheme();
+darkMq.addEventListener('change', applyTheme);
+rd.on('theme', (t) => { themeSetting = t; localStorage.setItem('theme', t); applyTheme(); });
+rd.getTheme().then((t) => { if (t) { themeSetting = t; localStorage.setItem('theme', t); applyTheme(); } });
 
 // ---------- activity log ----------
 const LOG_META = {
@@ -2532,7 +2871,7 @@ function togglePanel(side) {
 }
 
 // ---------- menu bar and keys ----------
-const EDITOR_CMDS = new Set(['cite', 'reflist-cited', 'reflist-all', 'p', 'h1', 'h2', 'h3', 'quote', 'code', 'bold', 'italic', 'underline', 'strike', 'highlight', 'ul', 'ol', 'check', 'clear', 'table', 'link', 'date', 'hr', 'addrow', 'addcol', 'delrow', 'delcol', 'deltable']);
+const EDITOR_CMDS = new Set(['cite', 'reflist-cited', 'reflist-all', 'reflist', 'equation', 'pagefont', 'p', 'h1', 'h2', 'h3', 'quote', 'code', 'bold', 'italic', 'underline', 'strike', 'highlight', 'ul', 'ol', 'check', 'clear', 'table', 'link', 'date', 'hr', 'addrow', 'addcol', 'delrow', 'delcol', 'deltable']);
 rd.on('menu', async (cmd) => {
   if (cmd === 'prepare-close') { await saveNow(); rd.readyToClose(); return; }
   if (cmd === 'add-project') return addProject();

@@ -3,7 +3,7 @@
 const { contextBridge, ipcRenderer, webUtils } = require('electron');
 
 const inv = (ch, ...a) => ipcRenderer.invoke(ch, ...a);
-const EVENTS = ['log:new', 'tree:update', 'time:update', 'menu', 'tags:update', 'links:update', 'refs:update'];
+const EVENTS = ['log:new', 'tree:update', 'time:update', 'menu', 'tags:update', 'links:update', 'refs:update', 'theme'];
 
 contextBridge.exposeInMainWorld('rd', {
   projects: {
@@ -64,7 +64,8 @@ contextBridge.exposeInMainWorld('rd', {
     exportBib: (kind) => inv('refs:exportBib', kind),
     forDocument: (keys, style) => inv('refs:forDocument', keys, style),
   },
-  exportDoc: (format, title, html) => inv('export', format, title, html),
+  exportDoc: (format, title, html, opts) => inv('export', format, title, html, opts),
+  getTheme: () => inv('theme:get'),
   revealExport: (file) => inv('export:reveal', file),
   timeData: () => inv('time:get'),
   openUrl: (url) => inv('open:url', url),
@@ -74,6 +75,7 @@ contextBridge.exposeInMainWorld('rd', {
     write: (id, html) => inv('pages:write', id, html),
     create: (title, html, kind) => inv('pages:create', title, html, kind),
     setKind: (id, kind) => inv('pages:setKind', id, kind),
+    setStyle: (id, font, size) => inv('pages:setStyle', id, font, size),
     rename: (id, title) => inv('pages:rename', id, title),
     remove: (id) => inv('pages:delete', id),
   },

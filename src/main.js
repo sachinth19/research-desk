@@ -453,8 +453,10 @@ const PRINT_CSS = `
   .stats div { border: 1px solid #ddd; border-radius: 6pt; padding: 6pt 10pt; min-width: 70pt; }
   .stats b { display: block; font-size: 14pt; }
 `;
-async function exportPdf(title, bodyHtml, file) {
-  const doc = `<!DOCTYPE html><html><head><meta charset="utf-8"><title>${title.replace(/</g, '&lt;')}</title><style>${PRINT_CSS}</style></head><body>${bodyHtml}</body></html>`;
+async function exportPdf(title, bodyHtml, file, opts = {}) {
+  const fontCss = (opts.font && /^[\w\s,'"-]+$/.test(opts.font) ? `body { font-family: ${opts.font}; }` : '') +
+    (opts.size >= 6 && opts.size <= 72 ? `body { font-size: ${Number(opts.size)}pt; }` : '');
+  const doc = `<!DOCTYPE html><html><head><meta charset="utf-8"><title>${title.replace(/</g, '&lt;')}</title><style>${PRINT_CSS}${fontCss}</style></head><body>${bodyHtml}</body></html>`;
   const tmp = path.join(app.getPath('temp'), `researchdesk-export-${uid()}.html`);
   fs.writeFileSync(tmp, doc);
   const w = new BrowserWindow({ show: false, webPreferences: { javascript: false, sandbox: true } });
@@ -470,10 +472,11 @@ async function exportPdf(title, bodyHtml, file) {
     try { fs.unlinkSync(tmp); } catch { /* ignore */ }
   }
 }
-async function exportDocx(title, bodyHtml, file) {
+async function exportDocx(title, bodyHtml, file, opts = {}) {
   const HTMLtoDOCX = require('html-to-docx');
+  const size = opts.size >= 6 && opts.size <= 72 ? Math.round(Number(opts.size) * 2) : 22;
   const buf = await HTMLtoDOCX(`<!DOCTYPE html><html><body>${bodyHtml}</body></html>`, null, {
-    title, font: 'Calibri', fontSize: 22, table: { row: { cantSplit: true } },
+    title, font: opts.fontName && /^[\w\s-]+$/.test(opts.fontName) ? opts.fontName : 'Calibri', fontSize: size, table: { row: { cantSplit: true } },
   });
   fs.writeFileSync(file, buf);
 }
@@ -574,6 +577,17 @@ handle('pages:create', (title, html, kind) => {
   list.push(p);
   writeJSON(pagesIndex(c.root), list);
   addLog({ type: 'page', text: `Created ${p.kind === 'draft' ? 'write-up' : 'notes page'} “${p.title}”` });
+  return p;
+});
+handle('pages:setStyle', (id, font, size) => {
+  const c = requireProject();
+  const list = listPages(c.root);
+  const p = list.find((x) => x.id === id);
+  if (!p) return null;
+  if (font) p.font = String(font).slice(0, 60); else delete p.font;
+  const n = Number(size);
+  if (n >= 6 && n <= 72) p.size = n; else delete p.size;
+  writeJSON(pagesIndex(c.root), list);
   return p;
 });
 handle('pages:setKind', (id, kind) => {
@@ -851,7 +865,7 @@ handle('versions:saveCopy', async (rel, ts) => {
 });
 
 // ----- export and summary data -----
-handle('export', async (format, title, bodyHtml) => {
+handle('export', async (format, title, bodyHtml, opts = {}) => {
   const c = requireProject();
   const ext = format === 'docx' ? 'docx' : 'pdf';
   const safe = String(title || 'Write-up').replace(/[/:\\]/g, '-').replace(/^\.+/, '').slice(0, 120) || 'Write-up';
@@ -861,8 +875,8 @@ handle('export', async (format, title, bodyHtml) => {
     filters: [ext === 'pdf' ? { name: 'PDF', extensions: ['pdf'] } : { name: 'Word document', extensions: ['docx'] }],
   });
   if (r.canceled || !r.filePath) return null;
-  if (ext === 'pdf') await exportPdf(String(title), String(bodyHtml), r.filePath);
-  else await exportDocx(String(title), String(bodyHtml), r.filePath);
+  if (ext === 'pdf') await exportPdf(String(title), String(bodyHtml), r.filePath, opts);
+  else await exportDocx(String(title), String(bodyHtml), r.filePath, opts);
   const base = path.resolve(c.root);
   const insideProject = r.filePath.startsWith(base + path.sep);
   const rel = insideProject ? relOf(c.root, r.filePath) : null;
@@ -1090,6 +1104,25 @@ handle('app:readyToClose', () => {
   if (win) win.close();
 });
 
+// ---------- theme ----------
+let settings = { theme: 'system' };
+const THEMES = [['system', 'System (Light or Dark)'], ['light', 'Light'], ['dark', 'Dark'], ['pitch', 'Pitch Black'], ['terminal', 'Terminal']];
+const settingsPath = () => path.join(app.getPath('userData'), 'settings.json');
+function themeBg(t) {
+  if (t === 'pitch') return '#000000';
+  if (t === 'terminal') return '#050805';
+  if (t === 'dark' || (t === 'system' && nativeTheme.shouldUseDarkColors)) return '#1b1c1e';
+  return '#f6f5f2';
+}
+function setTheme(t) {
+  if (!THEMES.some(([id]) => id === t)) return;
+  settings.theme = t;
+  try { writeJSON(settingsPath(), settings); } catch { /* ignore */ }
+  nativeTheme.themeSource = t === 'system' ? 'system' : t === 'light' ? 'light' : 'dark';
+  if (win && !win.isDestroyed()) { win.setBackgroundColor(themeBg(t)); win.webContents.send('theme', t); }
+}
+handle('theme:get', () => settings.theme);
+
 // ---------- menus ----------
 function sendMenu(cmd) { if (win && !win.isDestroyed()) win.webContents.send('menu', cmd); }
 function buildMenu() {
@@ -1135,6 +1168,8 @@ function buildMenu() {
         item('Checklist', 'check', 'CmdOrCtrl+Shift+9'),
         { type: 'separator' },
         item('Clear Formatting', 'clear', 'CmdOrCtrl+\\'),
+        { type: 'separator' },
+        item('Page Font and Size…', 'pagefont'),
       ],
     },
     {
@@ -1143,6 +1178,7 @@ function buildMenu() {
         item('Table…', 'table', 'CmdOrCtrl+Alt+T'),
         item('Link to File…', 'link', 'CmdOrCtrl+K'),
         item('Citation…', 'cite', 'CmdOrCtrl+Shift+C'),
+        item('Equation…', 'equation', 'Ctrl+='),
         item('Reference List (cited on this page)', 'reflist-cited'),
         item('Reference List (all references)', 'reflist-all'),
         item('Date and Time', 'date', 'CmdOrCtrl+Shift+D'),
@@ -1169,6 +1205,10 @@ function buildMenu() {
       submenu: [
         item('Search Everything…', 'search', 'CmdOrCtrl+F'),
         item('Find File', 'find', 'CmdOrCtrl+P'),
+        {
+          label: 'Theme',
+          submenu: THEMES.map(([id, label]) => ({ label, type: 'radio', checked: settings.theme === id, click: () => setTheme(id) })),
+        },
         item('Weekly Summary', 'summary', 'CmdOrCtrl+Shift+W'),
         item('References', 'refs', 'CmdOrCtrl+Shift+R'),
         item('Show / Hide Files Panel', 'toggle-left', 'CmdOrCtrl+Alt+['),
@@ -1194,7 +1234,7 @@ function createWindow() {
     title: 'Research Desk',
     titleBarStyle: 'hiddenInset',
     trafficLightPosition: { x: 16, y: 18 },
-    backgroundColor: nativeTheme.shouldUseDarkColors ? '#1b1c1e' : '#f6f5f2',
+    backgroundColor: themeBg(settings.theme),
     show: false,
     webPreferences: {
       preload: path.join(__dirname, 'preload.js'),
@@ -1219,6 +1259,8 @@ function createWindow() {
 
 app.whenReady().then(() => {
   projectsPath = path.join(app.getPath('userData'), 'projects.json');
+  settings = { ...settings, ...readJSON(settingsPath(), {}) };
+  nativeTheme.themeSource = settings.theme === 'system' ? 'system' : settings.theme === 'light' ? 'light' : 'dark';
 
   // Offline by design: cancel every network request.
   session.defaultSession.webRequest.onBeforeRequest(

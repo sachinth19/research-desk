@@ -1,13 +1,13 @@
 {
   "name": "research-desk",
   "productName": "Research Desk",
-  "version": "1.3.0",
+  "version": "1.4.0",
   "description": "An offline research notebook and file manager: one folder per project, write-ups with file links, and an automatic activity log.",
   "main": "src/main.js",
   "license": "MIT",
   "scripts": {
     "start": "electron .",
-    "build": "electron-packager . \"Research Desk\" --platform=darwin --arch=arm64 --out=dist --overwrite --icon=build/icon.icns --app-bundle-id=org.researchdesk.app --app-category-type=public.app-category.productivity --ignore='^/dist' --ignore='^/test' --ignore='^/.github' --ignore='^/node_modules/pdfjs-dist/(build|web|types|image_decoders)(/|$)' --ignore='^/node_modules/pdfjs-dist/legacy/(web|image_decoders)(/|$)' --ignore='\\.map$'",
+    "build": "electron-packager . \"Research Desk\" --platform=darwin --arch=arm64 --out=dist --overwrite --icon=build/icon.icns --app-bundle-id=org.researchdesk.app --app-category-type=public.app-category.productivity --ignore='^/dist' --ignore='^/test' --ignore='^/.github' --ignore='^/node_modules/pdfjs-dist/(build|web|types|image_decoders)(/|$)' --ignore='^/node_modules/pdfjs-dist/legacy/(web|image_decoders)(/|$)' --ignore='\\.map$' --ignore='^/node_modules/mathjax/(?!(es5|es5/tex-svg-full\\.js|package\\.json)$)'",
     "postbuild": "codesign --force --deep --sign - \"dist/Research Desk-darwin-arm64/Research Desk.app\""
   },
   "devDependencies": {
@@ -19,6 +19,7 @@
     "@citation-js/plugin-bibtex": "^0.9.0",
     "@citation-js/plugin-csl": "^0.9.0",
     "html-to-docx": "^2.0.0",
+    "mathjax": "^3.2.2",
     "pdfjs-dist": "^6.5.438"
   }
 }

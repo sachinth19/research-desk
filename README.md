@@ -23,6 +23,8 @@ Works on Macs with Apple silicon and on Intel Macs.
 - **Version history:** each time a text file (.do, .txt, .md, .csv, .tex, .R, .py and similar, up to 2 MB) changes, a copy is kept (last 100 per file). Compare any two saves line by line, restore an old version, or save it as a separate copy.
 - **References and citations:** each project has a References page. Paste a DOI, a link to an article, an article title or BibTeX, or create a citation from a PDF (Research Desk finds the DOI or title on its first pages). Choose APA 7th, MLA 9th, Chicago (author-date or notes), Harvard, IEEE or Vancouver. Copy formatted references (with italics) into Word, insert citations into your write-ups with the Cite button (⌘⇧C), and exports to PDF and Word get the reference list automatically. For LaTeX, `references.bib` in the project folder is kept up to date; use `\cite{key}` and `\bibliography{references}`.
 - **Research notes and write-ups:** pages are kept in two groups. *Research notes* are for tracking: run logs, model notes, reading notes. *Write-ups* are your drafts and final documents, with templates for a paper or thesis chapter and a reference list that fills itself in from your citations.
+- **Fonts and equations:** a Word-style toolbar with Home, Insert and Equation tabs. Pick a font and size for selected text (Times New Roman, Georgia, Palatino, Garamond, Calibri, Arial and more), or set a font for the whole page. The Equation tab takes LaTeX with a live preview and buttons for symbols, Greek letters, structures and common econometrics equations (regression, fixed effects, DiD, OLS, Oaxaca). Equations export to PDF and to Word.
+- **Themes:** View → Theme: System, Light, Dark, Pitch Black or Terminal.
 - **Right:** the activity log. It records files you open, new, changed, moved and removed files (including ones Stata saved while the app was closed, marked "while away"), your own notes, focus sessions and work time.
 - **Top bar:** clock and date, session timer (pauses after 5 minutes of idle), focus timer (25/5, 50/10, 90/15 or 15/3) with Mac notifications.
 
@@ -60,6 +62,7 @@ Because everything lives in the project folder, copying or backing up the folder
 | Weekly summary | ⌘⇧W |
 | References | ⌘⇧R |
 | Insert citation (at the cursor) | ⌘⇧C |
+| Insert equation | ⌃= |
 | New write-up | ⌘N |
 | Files panel: rename, duplicate, trash | Return, ⌘D, ⌘⌫ |
 | Files panel: copy, cut, paste | ⌘C, ⌘X, ⌘V |

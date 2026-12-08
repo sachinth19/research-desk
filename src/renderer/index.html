@@ -83,59 +83,76 @@
 
     <section id="center">
       <div class="toolbar" id="toolbar">
-        <select id="blockSelect" title="Text style">
-          <option value="p">Normal text</option>
-          <option value="h1">Heading 1</option>
-          <option value="h2">Heading 2</option>
-          <option value="h3">Heading 3</option>
-          <option value="blockquote">Quote</option>
-          <option value="pre">Code</option>
-        </select>
-        <span class="tsep"></span>
-        <button class="tbtn" data-cmd="bold" title="Bold (⌘B)"><b>B</b></button>
-        <button class="tbtn" data-cmd="italic" title="Italic (⌘I)"><i>I</i></button>
-        <button class="tbtn" data-cmd="underline" title="Underline (⌘U)"><u>U</u></button>
-        <button class="tbtn" data-cmd="strike" title="Strikethrough"><s>S</s></button>
-        <button class="tbtn" data-cmd="highlight" title="Highlight"><span class="hl-ic">H</span></button>
-        <span class="tsep"></span>
-        <button class="tbtn" data-cmd="ul" title="Bulleted list">
+        <div class="tb-tabs">
+          <button class="tb-tab active" data-tab="home">Home</button>
+          <button class="tb-tab" data-tab="insert">Insert</button>
+          <button class="tb-tab" data-tab="equation">Equation</button>
+          <span id="tableTools" class="table-tools hidden">
+            <span class="tt-label">Table</span>
+            <button class="tbtn txt" data-cmd="addrow" title="Add row below">+ Row</button>
+            <button class="tbtn txt" data-cmd="addcol" title="Add column right">+ Col</button>
+            <button class="tbtn txt" data-cmd="delrow" title="Delete row">− Row</button>
+            <button class="tbtn txt" data-cmd="delcol" title="Delete column">− Col</button>
+          </span>
+          <span class="tspacer"></span>
+          <span id="saveState" class="save-state">Saved</span>
+          <button id="exportBtn" class="tbtn txt export-btn" title="Export this page as PDF or Word">
+            <svg viewBox="0 0 16 16" width="14" height="14"><path d="M8 2v8M5 5l3-3 3 3M3 10v3.5h10V10" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg>
+            Export
+          </button>
+        </div>
+        <div class="tb-row" data-pane="home">
+          <select id="blockSelect" title="Text style">
+            <option value="p">Normal text</option>
+            <option value="h1">Heading 1</option>
+            <option value="h2">Heading 2</option>
+            <option value="h3">Heading 3</option>
+            <option value="blockquote">Quote</option>
+            <option value="pre">Code</option>
+          </select>
+          <select id="fontSelect" title="Font for selected text"></select>
+          <select id="sizeSelect" title="Size for selected text"></select>
+          <span class="tsep"></span>
+          <button class="tbtn" data-cmd="bold" title="Bold (⌘B)"><b>B</b></button>
+          <button class="tbtn" data-cmd="italic" title="Italic (⌘I)"><i>I</i></button>
+          <button class="tbtn" data-cmd="underline" title="Underline (⌘U)"><u>U</u></button>
+          <button class="tbtn" data-cmd="strike" title="Strikethrough"><s>S</s></button>
+          <button class="tbtn" data-cmd="highlight" title="Highlight"><span class="hl-ic">H</span></button>
+          <span class="tsep"></span>
+          <button class="tbtn" data-cmd="ul" title="Bulleted list">
           <svg viewBox="0 0 16 16" width="15" height="15"><circle cx="3" cy="4" r="1.2" fill="currentColor"/><circle cx="3" cy="8" r="1.2" fill="currentColor"/><circle cx="3" cy="12" r="1.2" fill="currentColor"/><path d="M6 4h8M6 8h8M6 12h8" stroke="currentColor" stroke-width="1.4"/></svg>
         </button>
-        <button class="tbtn" data-cmd="ol" title="Numbered list">
+          <button class="tbtn" data-cmd="ol" title="Numbered list">
           <svg viewBox="0 0 16 16" width="15" height="15"><text x="1" y="5.5" font-size="5" fill="currentColor" font-family="-apple-system">1</text><text x="1" y="9.5" font-size="5" fill="currentColor" font-family="-apple-system">2</text><text x="1" y="13.5" font-size="5" fill="currentColor" font-family="-apple-system">3</text><path d="M6 4h8M6 8h8M6 12h8" stroke="currentColor" stroke-width="1.4"/></svg>
         </button>
-        <button class="tbtn" data-cmd="check" title="Checklist">
+          <button class="tbtn" data-cmd="check" title="Checklist">
           <svg viewBox="0 0 16 16" width="15" height="15"><rect x="1.5" y="2.5" width="4" height="4" rx="1" fill="none" stroke="currentColor" stroke-width="1.2"/><path d="m2.4 4.5 1 1 1.6-2" fill="none" stroke="currentColor" stroke-width="1.1"/><rect x="1.5" y="9.5" width="4" height="4" rx="1" fill="none" stroke="currentColor" stroke-width="1.2"/><path d="M8 4.5h6M8 11.5h6" stroke="currentColor" stroke-width="1.4"/></svg>
         </button>
-        <span class="tsep"></span>
-        <button class="tbtn" data-cmd="table" title="Insert table">
-          <svg viewBox="0 0 16 16" width="15" height="15"><rect x="1.5" y="2.5" width="13" height="11" rx="1.5" fill="none" stroke="currentColor" stroke-width="1.3"/><path d="M1.5 6.2h13M1.5 9.8h13M6 2.5v11M10.5 2.5v11" stroke="currentColor" stroke-width="1.1"/></svg>
-        </button>
-        <button class="tbtn" data-cmd="link" title="Link to a file (⌘K)">
-          <svg viewBox="0 0 16 16" width="15" height="15"><path d="M6.5 9.5 9.5 6.5M7 4.5l1.3-1.3a2.6 2.6 0 0 1 3.7 3.7L10.7 8.2M9 11.5l-1.3 1.3A2.6 2.6 0 0 1 4 9.1l1.3-1.3" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></svg>
-        </button>
-        <button class="tbtn" data-cmd="cite" title="Insert citation (⌘⇧C)">
-          <svg viewBox="0 0 16 16" width="15" height="15"><path d="M3 9.5c0-2.5 1-4.3 3-5.2M2.8 9.2h2.6v3.3H2.4V9.6M9.6 9.5c0-2.5 1-4.3 3-5.2M9.4 9.2H12v3.3H9V9.6" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg>
-        </button>
-        <button class="tbtn" data-cmd="date" title="Insert date and time">
-          <svg viewBox="0 0 16 16" width="15" height="15"><rect x="2" y="3" width="12" height="11" rx="1.5" fill="none" stroke="currentColor" stroke-width="1.3"/><path d="M2 6.5h12M5 1.5v3M11 1.5v3" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"/></svg>
-        </button>
-        <button class="tbtn" data-cmd="hr" title="Divider">
-          <svg viewBox="0 0 16 16" width="15" height="15"><path d="M1.5 8h13" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>
-        </button>
-        <span id="tableTools" class="table-tools hidden">
           <span class="tsep"></span>
-          <button class="tbtn txt" data-cmd="addrow" title="Add row below">+ Row</button>
-          <button class="tbtn txt" data-cmd="addcol" title="Add column right">+ Col</button>
-          <button class="tbtn txt" data-cmd="delrow" title="Delete row">− Row</button>
-          <button class="tbtn txt" data-cmd="delcol" title="Delete column">− Col</button>
-        </span>
-        <span class="tspacer"></span>
-        <span id="saveState" class="save-state">Saved</span>
-        <button id="exportBtn" class="tbtn txt export-btn" title="Export this page as PDF or Word">
-          <svg viewBox="0 0 16 16" width="14" height="14"><path d="M8 2v8M5 5l3-3 3 3M3 10v3.5h10V10" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg>
-          Export
-        </button>
+          <button class="tbtn txt" data-cmd="pagefont" title="Font and size for the whole page">Page font…</button>
+        </div>
+        <div class="tb-row hidden" data-pane="insert">
+          <button class="tbtn labeled" data-cmd="table" title="Insert table">
+          <svg viewBox="0 0 16 16" width="15" height="15"><rect x="1.5" y="2.5" width="13" height="11" rx="1.5" fill="none" stroke="currentColor" stroke-width="1.3"/><path d="M1.5 6.2h13M1.5 9.8h13M6 2.5v11M10.5 2.5v11" stroke="currentColor" stroke-width="1.1"/></svg>
+        <span>Table</span></button>
+          <button class="tbtn labeled" data-cmd="link" title="Link to a file (⌘K)">
+          <svg viewBox="0 0 16 16" width="15" height="15"><path d="M6.5 9.5 9.5 6.5M7 4.5l1.3-1.3a2.6 2.6 0 0 1 3.7 3.7L10.7 8.2M9 11.5l-1.3 1.3A2.6 2.6 0 0 1 4 9.1l1.3-1.3" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></svg>
+        <span>Link to file</span></button>
+          <button class="tbtn labeled" data-cmd="cite" title="Insert citation (⌘⇧C)">
+          <svg viewBox="0 0 16 16" width="15" height="15"><path d="M3 9.5c0-2.5 1-4.3 3-5.2M2.8 9.2h2.6v3.3H2.4V9.6M9.6 9.5c0-2.5 1-4.3 3-5.2M9.4 9.2H12v3.3H9V9.6" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg>
+        <span>Citation</span></button>
+          <button class="tbtn labeled" data-cmd="reflist" title="Insert a reference list">
+            <svg viewBox="0 0 16 16" width="15" height="15"><path d="M3 3.5h10M3 6.5h10M3 9.5h7M3 12.5h8" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></svg><span>Reference list</span></button>
+          <button class="tbtn labeled" data-cmd="equation" title="Insert an equation (⌃=)">
+            <svg viewBox="0 0 16 16" width="15" height="15"><path d="M12.5 3h-8l4 5-4 5h8" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg><span>Equation</span></button>
+          <button class="tbtn labeled" data-cmd="date" title="Insert date and time">
+          <svg viewBox="0 0 16 16" width="15" height="15"><rect x="2" y="3" width="12" height="11" rx="1.5" fill="none" stroke="currentColor" stroke-width="1.3"/><path d="M2 6.5h12M5 1.5v3M11 1.5v3" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"/></svg>
+        <span>Date</span></button>
+          <button class="tbtn labeled" data-cmd="hr" title="Divider">
+          <svg viewBox="0 0 16 16" width="15" height="15"><path d="M1.5 8h13" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>
+        <span>Divider</span></button>
+        </div>
+        <div class="tb-row eq-pane hidden" data-pane="equation" id="eqPane"></div>
       </div>
       <div class="editor-scroll" id="editorScroll">
         <div id="editor" contenteditable="true" spellcheck="true"></div>
@@ -167,6 +184,8 @@
 <div id="modalWrap" class="modal-wrap hidden"><div id="modal" class="modal"></div></div>
 <div id="toast" class="toast"></div>
 
+<script src="mathjax-config.js"></script>
+<script src="../../node_modules/mathjax/es5/tex-svg-full.js"></script>
 <script src="app.js"></script>
 </body>
 </html>
